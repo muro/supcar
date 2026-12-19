@@ -1,12 +1,21 @@
 import {
+  BossState,
   CAR_LENGTH,
   CAR_WIDTH,
   CarState,
+  evaluateDrawbridge,
+  evaluateTrainCrossing,
+  FLARE_DODGE_WINDOW_DIST,
+  FlameColorId,
   GameEvent,
   GameState,
+  JumpRampDef,
   MG_LOCK_DELAY,
   ORBIT_RADIUS,
   PickupState,
+  PropState,
+  RIPSAW_RADIUS,
+  SurfaceZoneState,
   TRACKS,
   TrackDefinition,
   TrackId,
@@ -42,6 +51,14 @@ interface SkidMark {
   y2: number;
   alpha: number;
 }
+
+const FLAME_PALETTE: Record<FlameColorId, [string, string]> = {
+  classic: ['#ff9f0a', '#fff275'],
+  cyan: ['#00d4ff', '#a5f3fc'],
+  lime: ['#32d74b', '#d9f99d'],
+  violet: ['#bf5af2', '#f5d0fe'],
+  gold: ['#ffd60a', '#ffffff'],
+};
 
 export class GameRenderer {
   private readonly canvas: HTMLCanvasElement;
@@ -96,18 +113,87 @@ export class GameRenderer {
         }
         break;
       case 'debris_hit':
+      case 'barrier_break':
+        for (let i = 0; i < 12; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const spd = 65 + Math.random() * 175;
+          const col = i % 2 === 0 ? '#94a3b8' : '#ffd60a';
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * spd, Math.sin(ang) * spd, 3.5, col, 0.32);
+        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 16, ev.label, '#ffd60a');
+        else if (ev.value) this.addPopup(ev.x, ev.y - 14, `-${ev.value}`, '#ff9f0a');
+        break;
+      case 'emp_pulse':
+      case 'water_shock':
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: (ev.value ?? 160) * 0.3,
+          color: '#00f5d4',
+          alpha: 0.95,
+          life: 0.38,
+          maxLife: 0.38,
+          ring: true,
+        });
+        for (let i = 0; i < 14; i++) {
+          const ang = (i / 14) * Math.PI * 2;
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * 210, Math.sin(ang) * 210, 3.5, '#38bdf8', 0.3);
+        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#00f5d4');
+        break;
+      case 'horn':
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: 16,
+          color: '#ffd60a',
+          alpha: 0.85,
+          life: 0.32,
+          maxLife: 0.32,
+          ring: true,
+        });
+        break;
+      case 'melee_cleave':
+      case 'scythe_grind':
         for (let i = 0; i < 10; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const spd = 65 + Math.random() * 165;
-          const col = i % 2 === 0 ? '#94a3b8' : '#ff9f0a';
-          this.addParticle(ev.x, ev.y, Math.cos(ang) * spd, Math.sin(ang) * spd, 3.2, col, 0.3);
+          const spd = 90 + Math.random() * 170;
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * spd, Math.sin(ang) * spd, 3.2, '#ffffff', 0.24);
         }
-        if (ev.value) {
-          this.addPopup(ev.x, ev.y - 14, `-${ev.value}`, '#ff9f0a');
+        if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, '#ffd60a');
+        break;
+      case 'flare_dodge':
+      case 'slingshot':
+        for (let i = 0; i < 10; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * 140, Math.sin(ang) * 140, 4, '#fff275', 0.34);
         }
+        if (ev.label) this.addPopup(ev.x, ev.y - 22, ev.label, '#00f5d4');
+        break;
+      case 'oil_ignite':
+        for (let i = 0; i < 14; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * 120, Math.sin(ang) * 120, 5, '#ff9f0a', 0.42);
+        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, '#ff9f0a');
+        break;
+      case 'water_splash':
+      case 'steam_puff':
+        for (let i = 0; i < 14; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const col = ev.type === 'steam_puff' ? '#e2e8f0' : '#38bdf8';
+          this.addParticle(ev.x, ev.y, Math.cos(ang) * 130, Math.sin(ang) * 130, 5, col, 0.45);
+        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, '#38bdf8');
         break;
       case 'explosion':
-      case 'wreck': {
+      case 'wreck':
+      case 'boss_plate_break':
+      case 'boss_defeated': {
         const radius = ev.value ?? 85;
         this.particles.push({
           x: ev.x,
@@ -115,13 +201,13 @@ export class GameRenderer {
           vx: 0,
           vy: 0,
           size: radius * 0.25,
-          color: ev.type === 'wreck' ? '#ff595e' : '#ff9f1c',
+          color: ev.type === 'wreck' || ev.type === 'boss_defeated' ? '#ff595e' : '#ff9f1c',
           alpha: 0.9,
-          life: 0.34,
-          maxLife: 0.34,
+          life: 0.36,
+          maxLife: 0.36,
           ring: true,
         });
-        const count = ev.type === 'wreck' ? 28 : 16;
+        const count = ev.type === 'wreck' || ev.type === 'boss_defeated' ? 28 : 16;
         for (let i = 0; i < count; i++) {
           const ang = Math.random() * Math.PI * 2;
           const spd = 60 + Math.random() * (ev.type === 'wreck' ? 260 : 180);
@@ -136,34 +222,34 @@ export class GameRenderer {
             0.35 + Math.random() * 0.38
           );
         }
-        if (ev.label) {
-          this.addPopup(ev.x, ev.y - 18, ev.label, '#ff595e');
-        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, '#ff595e');
         break;
       }
       case 'intercept':
         this.addPopup(ev.x, ev.y - 12, 'INTERCEPT!', '#00f5d4');
         break;
       case 'pickup':
+      case 'crown_bank':
         for (let i = 0; i < 10; i++) {
           const ang = (i / 10) * Math.PI * 2;
           this.addParticle(ev.x, ev.y, Math.cos(ang) * 110, Math.sin(ang) * 110, 3.5, '#38ef7d', 0.3);
         }
-        if (ev.label) {
-          this.addPopup(ev.x, ev.y - 20, ev.label, '#70e000');
-        }
+        if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#70e000');
         break;
       case 'checkpoint':
         if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#00d4ff');
         break;
       case 'lap':
-        if (ev.label) this.addPopup(ev.x, ev.y - 28, ev.label, '#ffd60a');
+      case 'bomb_pass':
+      case 'supply_drop':
+        if (ev.label) this.addPopup(ev.x, ev.y - 26, ev.label, '#ffd60a');
         break;
       case 'jump':
         for (let i = 0; i < 8; i++) {
           const ang = Math.random() * Math.PI * 2;
           this.addParticle(ev.x, ev.y, Math.cos(ang) * 80, Math.sin(ang) * 80, 4, '#d9e2ec', 0.25);
         }
+        if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#ffd60a');
         break;
     }
   }
@@ -179,7 +265,6 @@ export class GameRenderer {
     const trackId: TrackId = state?.config.trackId ?? 'amiga_circuit';
     const track = TRACKS[trackId];
 
-    // Fill backdrop
     ctx.fillStyle = track.theme.ground;
     ctx.fillRect(0, 0, this.width, this.height);
 
@@ -188,26 +273,69 @@ export class GameRenderer {
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    // 1. Pre-rendered crisp track bitmap
+    // 1. Pre-rendered variable-width track canvas
     const trackCanvas = this.getTrackCanvas(track);
     ctx.drawImage(trackCanvas, 0, 0);
 
-    // 2. Animated boost pads & jump ramps
-    this.drawBoostPads(ctx, track, nowSec);
-    this.drawJumpRamps(ctx, track);
-
-    // 3. Target checkpoint highlight for local player
-    const localCar = state?.cars.find((c) => c.id === localPlayerId);
-    if (state && localCar) {
-      this.drawCheckpoints(ctx, track, localCar.nextCheckpoint, nowSec);
-    } else {
-      this.drawCheckpoints(ctx, track, 0, nowSec);
+    // 1b. Voltage Ring Sumo live shrinking electric perimeter
+    if (state && state.config.mode === 'sumo' && track.isArena && track.arenaCenter) {
+      this.drawSumoRing(ctx, track.arenaCenter.x, track.arenaCenter.y, state.arenaRadius, nowSec);
     }
 
-    // 4. Skid marks
-    this.drawSkidMarks(ctx);
+    // 1c. Live Opening Drawbridge (renders gorge water, animated rising decks, bypass ramp)
+    if (track.drawbridge) {
+      this.drawDrawbridge(ctx, track, state?.time ?? nowSec, nowSec);
+    }
 
+    // 2. Animated boost pads & jump ramps
+    this.drawBoostPads(ctx, track, nowSec);
+    this.drawJumpRamps(ctx, track.jumpRamps);
+
+    // 2b. Live Freight Train Crossing rails & side ramp (train body draws above cars/ground below)
+    if (track.trainCrossing) {
+      this.drawTrainRailsAndGates(ctx, track, state?.time ?? nowSec, nowSec);
+      this.drawJumpRamps(ctx, [track.trainCrossing.sideJumpRamp]);
+    }
+
+    // 3. Checkpoints (in Race mode)
+    const localCar = state?.cars.find((c) => c.id === localPlayerId);
+    if (!state || state.config.mode === 'race') {
+      this.drawCheckpoints(ctx, track, localCar?.nextCheckpoint ?? 0, nowSec);
+    }
+
+    // 3b. Crown Extraction Zone
+    if (state?.crown?.extractActive) {
+      const c = state.crown;
+      const pulse = 0.6 + 0.4 * Math.sin(nowSec * 8);
+      ctx.save();
+      ctx.fillStyle = `rgba(255, 214, 10, ${0.14 + pulse * 0.1})`;
+      ctx.strokeStyle = '#ffd60a';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.arc(c.extractX, c.extractY, c.extractRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '800 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd60a';
+      ctx.fillText('BANK CROWN +75', c.extractX, c.extractY + 4);
+      ctx.restore();
+    }
+
+    // 4. Skid marks & Elemental SurfaceZones (Oil, Fire, Water, Electrified, Steam, Caltrops)
+    this.drawSkidMarks(ctx);
     if (state) {
+      for (const z of state.surfaceZones ?? []) {
+        this.drawSurfaceZone(ctx, z, nowSec);
+      }
+
+      // 4b. Destructible Track Props (Fuel Barrels, Hydrants, Shortcut Barriers)
+      for (const prop of state.props ?? []) {
+        if (prop.active) this.drawProp(ctx, prop, nowSec);
+      }
+
       // 5. Track & Wreck Debris
       for (const d of state.debris ?? []) {
         if (!d.active) continue;
@@ -219,7 +347,6 @@ export class GameRenderer {
         ctx.ellipse(2, 3, d.radius, d.radius * 0.78, 0, 0, Math.PI * 2);
         ctx.fill();
         if (d.temporary) {
-          // Charred jagged car wreckage chunk
           ctx.fillStyle = '#334155';
           ctx.strokeStyle = '#ff9f0a';
           ctx.lineWidth = 1.6;
@@ -233,7 +360,6 @@ export class GameRenderer {
           ctx.fill();
           ctx.stroke();
         } else {
-          // Roadside hazard barrel / tire scrap
           ctx.fillStyle = '#475569';
           ctx.strokeStyle = '#fb923c';
           ctx.lineWidth = 2;
@@ -247,9 +373,17 @@ export class GameRenderer {
         ctx.restore();
       }
 
-      // 5b. Pickups (weapons, repair, nitro)
+      // 5b. Pickups & Loose Crown
       for (const p of state.pickups) {
         if (p.active) this.drawPickup(ctx, p, nowSec);
+      }
+      if (state.crown && !state.crown.carrierId) {
+        this.drawLooseCrown(ctx, state.crown.x, state.crown.y, nowSec);
+      }
+
+      // 5c. Parachuting Gold Supply Drops
+      for (const drop of state.supplyDrops ?? []) {
+        this.drawSupplyDrop(ctx, drop, nowSec);
       }
 
       // 6. Mines
@@ -279,37 +413,99 @@ export class GameRenderer {
         ctx.restore();
       }
 
-      // 7. Update & spawn continuous car trails (skids, smoke, boost flames)
-      this.updateCarTrails(state, dt);
-
-      // 8. Cars (sorted by jump height z so jumping cars visibly pass OVER lower cars!)
-      const sortedCars = [...state.cars].sort((a, b) => a.z - b.z);
-      for (const car of sortedCars) {
-        this.drawCar(ctx, car, car.id === localPlayerId, nowSec);
-      }
-
-      // 9. Auto-MG target lock sightline for local car
-      if (localCar && localCar.alive && localCar.mgTargetId) {
-        const target = state.cars.find((c) => c.id === localCar.mgTargetId);
-        if (target && target.alive) {
-          this.drawAimLock(ctx, localCar, target);
+      // 6b. Boss telegraphed mortar rings (drawn underneath cars)
+      if (state.boss?.alive) {
+        for (const m of state.boss.mortars) {
+          const prog = 1 - Math.max(0, m.timer / m.maxTimer);
+          ctx.save();
+          ctx.fillStyle = `rgba(255, 59, 48, ${0.12 + prog * 0.25})`;
+          ctx.strokeStyle = '#ff9f0a';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = '#ffd60a';
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, m.radius * prog, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
         }
       }
 
-      // 10. Bullets (Death Rally bright hot tracers)
+      // 7. Continuous car trails
+      this.updateCarTrails(state, dt);
+
+      // 7b. Freight Train Body (ground cars hit it, airborne jumping cars fly over it!)
+      if (track.trainCrossing) {
+        this.drawTrainBody(ctx, track, state.time);
+      }
+
+      // 7c. War Rig Boss
+      if (state.boss?.alive) {
+        this.drawBoss(ctx, state.boss, nowSec);
+      }
+
+      // 8. Cars (sorted by jump height z!)
+      const sortedCars = [...state.cars].sort((a, b) => a.z - b.z);
+      for (const car of sortedCars) {
+        const isLocal = car.id === localPlayerId;
+        const isBounty = state.bountyCarId === car.id;
+        const isNemesis = Boolean(localCar && localCar.nemesisId === car.id);
+        this.drawCar(ctx, car, isLocal, isBounty, isNemesis, state, nowSec);
+      }
+
+      // 9. Auto-MG target lock sightline
+      if (localCar && localCar.alive && localCar.mgTargetId) {
+        if (localCar.mgTargetId === 'boss' && state.boss?.alive) {
+          this.drawAimLockPoint(ctx, localCar, state.boss.x, state.boss.y);
+        } else {
+          const target = state.cars.find((c) => c.id === localCar.mgTargetId);
+          if (target && target.alive) {
+            this.drawAimLockPoint(ctx, localCar, target.x, target.y);
+          }
+        }
+      }
+
+      // 10. Bullets
       ctx.lineCap = 'round';
       for (const b of state.bullets) {
-        ctx.strokeStyle = '#fff3b0';
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = b.ownerId === 'boss' ? '#ff595e' : '#fff3b0';
+        ctx.lineWidth = b.ownerId === 'boss' ? 4 : 3;
         ctx.beginPath();
         ctx.moveTo(b.x, b.y);
         ctx.lineTo(b.x - b.vx * 0.022, b.y - b.vy * 0.022);
         ctx.stroke();
       }
 
+      // 10b. Ricochet Rip-Saw Blades!
+      for (const sb of state.sawblades ?? []) {
+        ctx.save();
+        ctx.translate(sb.x, sb.y);
+        ctx.rotate(sb.angle);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.strokeStyle = '#ff3b30';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        const teeth = 8;
+        for (let t = 0; t < teeth * 2; t++) {
+          const r = t % 2 === 0 ? RIPSAW_RADIUS : RIPSAW_RADIUS * 0.64;
+          const a = (t * Math.PI) / teeth;
+          if (t === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(0, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       // 11. Track-Following Missiles
       for (const m of state.missiles) {
-        // Smoke trail
         if (Math.random() < 0.65) {
           this.addParticle(
             m.x - Math.cos(m.angle) * 14,
@@ -324,7 +520,6 @@ export class GameRenderer {
         ctx.save();
         ctx.translate(m.x, m.y);
         ctx.rotate(m.angle);
-        // Flame
         ctx.fillStyle = '#ffbe0b';
         ctx.beginPath();
         ctx.moveTo(-10, -3.5);
@@ -332,10 +527,8 @@ export class GameRenderer {
         ctx.lineTo(-10, 3.5);
         ctx.closePath();
         ctx.fill();
-        // Body
         ctx.fillStyle = '#f8fafc';
         ctx.fillRect(-10, -4, 18, 8);
-        // Red nose cone
         ctx.fillStyle = '#ff3b30';
         ctx.beginPath();
         ctx.moveTo(8, -4.5);
@@ -353,10 +546,41 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // 13. Screen-space overlays: next checkpoint edge arrow + compact minimap
+    // 13. Screen-space Weather Rainstorm streaks (<0.2ms single batch!) + Overdrive edge glow
+    if (state?.weather === 'rain') {
+      this.drawRainOverlay(ctx, nowSec);
+    }
+    if (state?.overdriveActive || state?.suddenDeath) {
+      const grad = ctx.createRadialGradient(
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.min(this.width, this.height) * 0.34,
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.max(this.width, this.height) * 0.65
+      );
+      grad.addColorStop(0, 'rgba(255, 59, 48, 0)');
+      grad.addColorStop(1, state.suddenDeath ? 'rgba(255, 59, 48, 0.22)' : 'rgba(255, 59, 48, 0.12)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+
+    // 14. Screen-space edge pointers (next checkpoint, Supply Drop, Boss, Crown) + Minimap
     if (state && state.phase !== 'lobby') {
       if (localCar && localCar.alive) {
-        this.drawOffscreenCheckpointPointer(ctx, track, localCar, cam);
+        if (state.config.mode === 'race') {
+          const cp = track.checkpoints[localCar.nextCheckpoint];
+          this.drawOffscreenPointer(ctx, cp.x, cp.y, cam, '#00f5d4');
+        } else if (state.config.mode === 'boss_raid' && state.boss?.alive) {
+          this.drawOffscreenPointer(ctx, state.boss.x, state.boss.y, cam, '#ff3b30');
+        } else if (state.config.mode === 'crown' && state.crown) {
+          const tx = localCar.hasCrown && state.crown.extractActive ? state.crown.extractX : state.crown.x;
+          const ty = localCar.hasCrown && state.crown.extractActive ? state.crown.extractY : state.crown.y;
+          this.drawOffscreenPointer(ctx, tx, ty, cam, '#ffd60a');
+        }
+        for (const drop of state.supplyDrops ?? []) {
+          this.drawOffscreenPointer(ctx, drop.x, drop.y, cam, '#ffd60a');
+        }
       }
       this.drawMinimap(ctx, track, state, localPlayerId);
     }
@@ -371,7 +595,7 @@ export class GameRenderer {
     off.height = track.worldHeight;
     const c = off.getContext('2d')!;
 
-    // Ground base + subtle retro Amiga/Death Rally grid texture
+    // Ground base + retro grid
     c.fillStyle = track.theme.ground;
     c.fillRect(0, 0, track.worldWidth, track.worldHeight);
     c.strokeStyle = track.theme.groundAccent;
@@ -389,85 +613,736 @@ export class GameRenderer {
       c.stroke();
     }
 
-    const traceLoop = () => {
+    if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
+      const cx = track.arenaCenter.x;
+      const cy = track.arenaCenter.y;
+      const r = track.arenaBaseRadius;
+
+      // Outer structural barrier rim
+      c.fillStyle = track.theme.barrier;
       c.beginPath();
-      const first = track.samples[0];
-      c.moveTo(first.x, first.y);
-      for (let i = 1; i < track.samples.length; i++) {
-        c.lineTo(track.samples[i].x, track.samples[i].y);
+      c.arc(cx, cy, r + 14, 0, Math.PI * 2);
+      c.fill();
+
+      // Hazard apron
+      c.fillStyle = track.theme.shoulder;
+      c.beginPath();
+      c.arc(cx, cy, r, 0, Math.PI * 2);
+      c.fill();
+
+      // Main combat concrete deck
+      c.fillStyle = track.theme.asphalt;
+      c.beginPath();
+      c.arc(cx, cy, r - 40, 0, Math.PI * 2);
+      c.fill();
+
+      // Concentric arena rings & crosshair markings
+      c.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      c.lineWidth = 3;
+      for (const frac of [0.3, 0.58, 0.84]) {
+        c.beginPath();
+        c.arc(cx, cy, r * frac, 0, Math.PI * 2);
+        c.stroke();
       }
-      c.closePath();
+      c.beginPath();
+      c.moveTo(cx - r + 50, cy);
+      c.lineTo(cx + r - 50, cy);
+      c.moveTo(cx, cy - r + 50);
+      c.lineTo(cx, cy + r - 50);
+      c.stroke();
+
+      // Center crown/brawl emblem
+      c.fillStyle = 'rgba(255, 214, 10, 0.12)';
+      c.strokeStyle = '#ffd60a';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.arc(cx, cy, 46, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+
+      this.trackCache.set(track.id, off);
+      return off;
+    }
+
+    const samples = track.samples;
+    const n = samples.length;
+
+    // Helper: draw variable-width closed ribbon polygon from per-sample left/right offsets!
+    const fillRibbon = (
+      getLeft: (i: number) => number,
+      getRight: (i: number) => number,
+      fillStyle: string
+    ) => {
+      c.fillStyle = fillStyle;
+      for (let i = 0; i < n; i++) {
+        const s0 = samples[i];
+        const s1 = samples[(i + 1) % n];
+        const l0 = getLeft(i);
+        const r0 = getRight(i);
+        const l1 = getLeft((i + 1) % n);
+        const r1 = getRight((i + 1) % n);
+        c.beginPath();
+        c.moveTo(s0.x - s0.nx * l0, s0.y - s0.ny * l0);
+        c.lineTo(s0.x + s0.nx * r0, s0.y + s0.ny * r0);
+        c.lineTo(s1.x + s1.nx * r1, s1.y + s1.ny * r1);
+        c.lineTo(s1.x - s1.nx * l1, s1.y - s1.ny * l1);
+        c.closePath();
+        c.fill();
+      }
     };
 
+    // 1. Barrier rim
+    fillRibbon(
+      (i) => samples[i].halfWidthL + samples[i].shoulderL + 10,
+      (i) => samples[i].halfWidthR + samples[i].shoulderR + 10,
+      track.theme.barrier
+    );
+
+    // 2. Gravel / dirt shoulders
+    fillRibbon(
+      (i) => samples[i].halfWidthL + samples[i].shoulderL,
+      (i) => samples[i].halfWidthR + samples[i].shoulderR,
+      track.theme.shoulder
+    );
+
+    // 3. Recessed Pit-Bay Field-Repair Alcoves!
+    for (const bay of track.repairBays) {
+      c.save();
+      c.translate(bay.x, bay.y);
+      c.rotate(bay.angle);
+      c.fillStyle = '#1e293b';
+      c.strokeStyle = '#32d74b';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.roundRect(-bay.length * 0.5, -bay.width * 0.5, bay.length, bay.width, 8);
+      c.fill();
+      c.stroke();
+      // Big green repair cross
+      c.fillStyle = 'rgba(50, 215, 75, 0.55)';
+      c.fillRect(-14, -4, 28, 8);
+      c.fillRect(-4, -14, 8, 28);
+      c.restore();
+    }
+
+    // 4. Main variable-width asphalt surface
+    fillRibbon(
+      (i) => samples[i].halfWidthL,
+      (i) => samples[i].halfWidthR,
+      track.theme.asphalt
+    );
+
+    // 5. Curvature-triggered apex kerbs & outer corner chevron boards!
+    for (let i = 0; i < n; i++) {
+      const s0 = samples[i];
+      const s1 = samples[(i + 1) % n];
+      const absK = Math.abs(s0.curvature);
+      if (absK > 0.0024) {
+        const innerRight = s0.curvature > 0;
+        const kerbColor = i % 2 === 0 ? track.theme.kerbA : track.theme.kerbB;
+        c.strokeStyle = kerbColor;
+        c.lineWidth = 10;
+        c.beginPath();
+        if (innerRight) {
+          c.moveTo(s0.x + s0.nx * (s0.halfWidthR + 4), s0.y + s0.ny * (s0.halfWidthR + 4));
+          c.lineTo(s1.x + s1.nx * (s1.halfWidthR + 4), s1.y + s1.ny * (s1.halfWidthR + 4));
+        } else {
+          c.moveTo(s0.x - s0.nx * (s0.halfWidthL + 4), s0.y - s0.ny * (s0.halfWidthL + 4));
+          c.lineTo(s1.x - s1.nx * (s1.halfWidthL + 4), s1.y - s1.ny * (s1.halfWidthL + 4));
+        }
+        c.stroke();
+
+        // Outer barrier directional chevron boards on tight corners!
+        if (absK > 0.0045 && i % 4 === 0) {
+          const outerSign = innerRight ? -1 : 1;
+          const dist = (outerSign > 0 ? s0.halfWidthR + s0.shoulderR : s0.halfWidthL + s0.shoulderL) + 16;
+          c.save();
+          c.translate(s0.x + s0.nx * outerSign * dist, s0.y + s0.ny * outerSign * dist);
+          c.rotate(Math.atan2(s0.ty, s0.tx));
+          c.fillStyle = absK > 0.007 ? '#ff3b30' : '#ffd60a';
+          c.beginPath();
+          c.moveTo(10, 0);
+          c.lineTo(-6, -8);
+          c.lineTo(-2, 0);
+          c.lineTo(-6, 8);
+          c.closePath();
+          c.fill();
+          c.restore();
+        }
+      }
+
+      // Karussell banked concrete inner bowl!
+      if (s0.bankSide !== 0) {
+        const sign = s0.bankSide;
+        const outerEdge = sign > 0 ? s0.halfWidthR : s0.halfWidthL;
+        const innerEdge = outerEdge - s0.bankWidth;
+        const outerEdge1 = sign > 0 ? s1.halfWidthR : s1.halfWidthL;
+        const innerEdge1 = outerEdge1 - s1.bankWidth;
+        c.fillStyle = i % 2 === 0 ? '#525b68' : '#4a5360';
+        c.beginPath();
+        c.moveTo(s0.x + s0.nx * sign * innerEdge, s0.y + s0.ny * sign * innerEdge);
+        c.lineTo(s0.x + s0.nx * sign * outerEdge, s0.y + s0.ny * sign * outerEdge);
+        c.lineTo(s1.x + s1.nx * sign * outerEdge1, s1.y + s1.ny * sign * outerEdge1);
+        c.lineTo(s1.x + s1.nx * sign * innerEdge1, s1.y + s1.ny * sign * innerEdge1);
+        c.closePath();
+        c.fill();
+      }
+    }
+
+    // 6. Authentic rubber Optimal Racing Line groove (computed by Gauss-Seidel solver!)
+    c.beginPath();
+    c.moveTo(samples[0].racingX, samples[0].racingY);
+    for (let i = 1; i < n; i++) c.lineTo(samples[i].racingX, samples[i].racingY);
+    c.closePath();
+    c.strokeStyle = 'rgba(0, 0, 0, 0.24)';
+    c.lineWidth = 44;
     c.lineJoin = 'round';
-    c.lineCap = 'round';
-
-    // Outer barrier rim
-    traceLoop();
-    c.strokeStyle = track.theme.barrier;
-    c.lineWidth = (track.roadHalfWidth + track.shoulderWidth + 10) * 2;
     c.stroke();
 
-    // Gravel / dirt shoulder
-    traceLoop();
-    c.strokeStyle = track.theme.shoulder;
-    c.lineWidth = (track.roadHalfWidth + track.shoulderWidth) * 2;
-    c.stroke();
-
-    // Racing kerbs (alternating red/white or yellow/black blocks along road edge)
-    traceLoop();
-    c.strokeStyle = track.theme.kerbA;
-    c.lineWidth = (track.roadHalfWidth + 10) * 2;
-    c.stroke();
-
-    c.save();
-    c.lineCap = 'butt';
-    traceLoop();
-    c.strokeStyle = track.theme.kerbB;
-    c.lineWidth = (track.roadHalfWidth + 10) * 2;
-    c.setLineDash([34, 34]);
-    c.stroke();
-    c.restore();
-
-    // Main asphalt road surface
-    traceLoop();
-    c.strokeStyle = track.theme.asphalt;
-    c.lineWidth = track.roadHalfWidth * 2;
-    c.stroke();
-
-    // Subtle darker rubber racing groove
-    traceLoop();
-    c.strokeStyle = 'rgba(0,0,0,0.16)';
-    c.lineWidth = track.roadHalfWidth * 0.9;
-    c.stroke();
-
-    // Center dashed lane marker
-    traceLoop();
+    // 7. Center dashed line
+    c.beginPath();
+    c.moveTo(samples[0].x, samples[0].y);
+    for (let i = 1; i < n; i++) c.lineTo(samples[i].x, samples[i].y);
+    c.closePath();
     c.strokeStyle = track.theme.asphaltLine;
-    c.lineWidth = 4;
-    c.setLineDash([24, 30]);
+    c.lineWidth = 3.5;
+    c.setLineDash([22, 30]);
     c.stroke();
     c.setLineDash([]);
 
-    // Start / Finish checkered strip at Checkpoint 0
+    // 8. 3-2-1 Asphalt Braking Chevrons before heavy braking zones!
+    for (const s of samples) {
+      if (s.brakeMarker === 0) continue;
+      c.save();
+      c.translate(s.x, s.y);
+      c.rotate(Math.atan2(s.ty, s.tx));
+      c.strokeStyle = s.brakeMarker === 1 ? 'rgba(255, 59, 48, 0.65)' : 'rgba(255, 214, 10, 0.5)';
+      c.lineWidth = 5;
+      c.beginPath();
+      c.moveTo(0, -s.halfWidthL * 0.65);
+      c.lineTo(14, 0);
+      c.lineTo(0, s.halfWidthR * 0.65);
+      c.stroke();
+      c.restore();
+    }
+
+    // 9. Start / Finish checkered strip at Checkpoint 0
     const start = track.checkpoints[0];
+    const s0 = samples[0];
     c.save();
     c.translate(start.x, start.y);
     c.rotate(Math.atan2(start.ty, start.tx));
+    const totalW = s0.halfWidthL + s0.halfWidthR;
     const rows = 2;
     const cols = 12;
     const cellW = 14;
-    const cellH = (track.roadHalfWidth * 2) / cols;
+    const cellH = totalW / cols;
     for (let r = 0; r < rows; r++) {
       for (let col = 0; col < cols; col++) {
         c.fillStyle = (r + col) % 2 === 0 ? '#f8fafc' : '#111827';
-        c.fillRect(-cellW + r * cellW, -track.roadHalfWidth + col * cellH, cellW, cellH);
+        c.fillRect(-cellW + r * cellW, -s0.halfWidthL + col * cellH, cellW, cellH);
       }
     }
     c.restore();
 
     this.trackCache.set(track.id, off);
     return off;
+  }
+
+  private drawSumoRing(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    nowSec: number
+  ): void {
+    const pulse = 0.65 + 0.35 * Math.sin(nowSec * 12);
+    ctx.save();
+    // Dark danger outside ring
+    ctx.strokeStyle = `rgba(255, 59, 48, ${0.45 + pulse * 0.35})`;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Electric cyan crackling arcs around ring
+    ctx.strokeStyle = '#00f5d4';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    const segs = 36;
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const jitter = Math.sin(nowSec * 24 + i * 3.7) * 5;
+      const px = cx + Math.cos(a) * (radius + jitter);
+      const py = cy + Math.sin(a) * (radius + jitter);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawTrainRailsAndGates(
+    ctx: CanvasRenderingContext2D,
+    track: TrackDefinition,
+    time: number,
+    nowSec: number
+  ): void {
+    const tc = track.trainCrossing;
+    if (!tc) return;
+    const ev = evaluateTrainCrossing(tc, time);
+
+    ctx.save();
+    ctx.translate(tc.x, tc.y);
+    ctx.rotate(tc.railAngle);
+
+    // Gravel rail bed & wooden ties
+    const span = 1200;
+    ctx.fillStyle = '#2d2621';
+    ctx.fillRect(-span * 0.5, -26, span, 52);
+    ctx.fillStyle = '#4e3c2f';
+    for (let x = -span * 0.5; x < span * 0.5; x += 22) {
+      ctx.fillRect(x, -22, 8, 44);
+    }
+    // Twin steel rails
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-span * 0.5, -14, span, 4);
+    ctx.fillRect(-span * 0.5, 10, span, 4);
+
+    // Warning beacons & striped crossing gates on both sides of the road
+    const flashing = ev.phase !== 'clear';
+    const blinkA = Math.floor(nowSec * 9) % 2 === 0;
+    for (const side of [-1, 1]) {
+      const gx = -tc.roadHalfWidth - 18;
+      const gy = side * 38;
+      // Flashing red crossing light
+      ctx.fillStyle = flashing && (side > 0 ? blinkA : !blinkA) ? '#ff3b30' : '#450a0a';
+      ctx.beginPath();
+      ctx.arc(gx, gy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Animated red/white barrier gate arm
+      if (ev.gateClosedRatio > 0.05) {
+        const armLen = (tc.roadHalfWidth * 1.45) * ev.gateClosedRatio;
+        ctx.strokeStyle = '#ff3b30';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy);
+        ctx.lineTo(gx + armLen, gy);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.setLineDash([14, 14]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawTrainBody(ctx: CanvasRenderingContext2D, track: TrackDefinition, time: number): void {
+    const tc = track.trainCrossing;
+    if (!tc) return;
+    const ev = evaluateTrainCrossing(tc, time);
+    if (!ev.active) return;
+
+    ctx.save();
+    ctx.translate(tc.x, tc.y);
+    ctx.rotate(tc.railAngle);
+
+    const headX = ev.trainCenterOffset + tc.trainLength * 0.5;
+    const tailX = ev.trainCenterOffset - tc.trainLength * 0.5;
+    const flatStartX = headX - tc.flatcarStartFrac * tc.trainLength;
+    const flatEndX = headX - tc.flatcarEndFrac * tc.trainLength;
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(tailX + 6, -tc.trainWidth * 0.5 + 8, tc.trainLength, tc.trainWidth);
+
+    // Front Locomotive + Lead Boxcars (headX down to flatStartX)
+    const frontLen = headX - flatStartX;
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 3;
+    ctx.fillRect(flatStartX, -tc.trainWidth * 0.5, frontLen, tc.trainWidth);
+    ctx.strokeRect(flatStartX, -tc.trainWidth * 0.5, frontLen, tc.trainWidth);
+    // Locomotive headlight glow
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(headX - 8, -12, 8, 24);
+
+    // Yellow Drive-Over Flatcar Ramp Section! (flatEndX to flatStartX)
+    const flatLen = flatStartX - flatEndX;
+    ctx.fillStyle = '#ffd60a';
+    ctx.fillRect(flatEndX, -tc.trainWidth * 0.5, flatLen, tc.trainWidth);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(flatEndX, -tc.trainWidth * 0.5, flatLen, tc.trainWidth);
+    ctx.fillStyle = '#111827';
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('JUMP!', flatEndX + flatLen * 0.5, 4);
+
+    // Rear Freight Boxcars (tailX to flatEndX)
+    const rearLen = flatEndX - tailX;
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(tailX, -tc.trainWidth * 0.5, rearLen, tc.trainWidth);
+    ctx.strokeStyle = '#0f172a';
+    ctx.strokeRect(tailX, -tc.trainWidth * 0.5, rearLen, tc.trainWidth);
+    // Roof rib lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 2;
+    for (let rx = tailX + 20; rx < flatEndX - 10; rx += 32) {
+      ctx.beginPath();
+      ctx.moveTo(rx, -tc.trainWidth * 0.45);
+      ctx.lineTo(rx, tc.trainWidth * 0.45);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawDrawbridge(
+    ctx: CanvasRenderingContext2D,
+    track: TrackDefinition,
+    time: number,
+    nowSec: number
+  ): void {
+    const db = track.drawbridge;
+    if (!db) return;
+    const ev = evaluateDrawbridge(db, time);
+
+    ctx.save();
+    ctx.translate(db.x, db.y);
+    ctx.rotate(db.angle);
+
+    // Deep canyon water chasm running across the road
+    ctx.fillStyle = '#0c4a6e';
+    ctx.fillRect(-db.gapLength * 0.5, -db.waterSpanWidth * 0.5, db.gapLength, db.waterSpanWidth);
+    // Animated water shimmer ripples
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 3;
+    const shift = (nowSec * 36) % 40;
+    for (let y = -db.waterSpanWidth * 0.45; y < db.waterSpanWidth * 0.45; y += 36) {
+      ctx.beginPath();
+      ctx.moveTo(-db.gapLength * 0.38, y + shift * 0.4);
+      ctx.lineTo(db.gapLength * 0.38, y + shift * 0.4 - 10);
+      ctx.stroke();
+    }
+
+    // Two rising steel bridge leaves on the main lane
+    const leafSpan = (db.gapLength * 0.5) * (1 - ev.openRatio * 0.78);
+    const mainTop = -db.mainWidth * 0.5 - 24;
+    const mainH = db.mainWidth;
+
+    ctx.fillStyle = ev.deckRampActive ? '#f59e0b' : '#475569';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3;
+    // Left (entry) leaf
+    ctx.fillRect(-db.gapLength * 0.5, mainTop, leafSpan, mainH);
+    ctx.strokeRect(-db.gapLength * 0.5, mainTop, leafSpan, mainH);
+    // Right (exit) leaf
+    ctx.fillRect(db.gapLength * 0.5 - leafSpan, mainTop, leafSpan, mainH);
+    ctx.strokeRect(db.gapLength * 0.5 - leafSpan, mainTop, leafSpan, mainH);
+
+    // Warning stripe & klaxon lamps at bridge entry
+    ctx.fillStyle = ev.warningFlash ? '#ff3b30' : '#fbbf24';
+    ctx.fillRect(-db.gapLength * 0.5 - 10, mainTop, 10, mainH);
+    ctx.fillRect(db.gapLength * 0.5, mainTop, 10, mainH);
+
+    // Side stunt bypass lane guide rails!
+    ctx.strokeStyle = '#ffd60a';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([12, 10]);
+    ctx.strokeRect(-db.gapLength * 0.55, db.bypassOffsetY - db.bypassWidth * 0.5, db.gapLength * 1.1, db.bypassWidth);
+    ctx.setLineDash([]);
+
+    ctx.restore();
+
+    // Draw the generous Side Bypass Jump Ramp!
+    this.drawJumpRamps(ctx, [db.bypassRamp]);
+  }
+
+  private drawSurfaceZone(ctx: CanvasRenderingContext2D, z: SurfaceZoneState, nowSec: number): void {
+    const fade = Math.min(1, z.ttl / Math.min(1.5, z.maxTtl));
+    ctx.save();
+    ctx.translate(z.x, z.y);
+    ctx.globalAlpha = fade;
+
+    if (z.kind === 'oil') {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(191, 90, 242, 0.6)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(0, 212, 255, 0.4)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius * 0.65, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (z.kind === 'fire') {
+      const pulse = 0.88 + 0.14 * Math.sin(nowSec * 18 + z.id);
+      ctx.fillStyle = 'rgba(255, 59, 48, 0.55)';
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 214, 10, 0.65)';
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius * 0.58 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (z.kind === 'water' || z.kind === 'electrified_water') {
+      ctx.fillStyle = z.kind === 'electrified_water' ? 'rgba(56, 189, 248, 0.58)' : 'rgba(14, 165, 233, 0.36)';
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = z.kind === 'electrified_water' ? '#e0f2fe' : 'rgba(125, 211, 252, 0.65)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      if (z.kind === 'electrified_water') {
+        // Crisp jagged electric arcs (no expensive shadowBlur!)
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        for (let k = 0; k < 3; k++) {
+          const a = nowSec * 14 + k * 2.1 + z.id;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -z.radius * 0.6, Math.sin(a) * -z.radius * 0.6);
+          ctx.lineTo(Math.cos(a + 0.8) * 14, Math.sin(a + 0.8) * 14);
+          ctx.lineTo(Math.cos(a) * z.radius * 0.65, Math.sin(a) * z.radius * 0.65);
+          ctx.stroke();
+        }
+      }
+    } else if (z.kind === 'steam') {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+      ctx.beginPath();
+      ctx.arc(0, 0, z.radius * 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (z.kind === 'caltrops') {
+      // Gleaming tire-shredding caltrop spikes!
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 2.5;
+      for (const [sx, sy] of [
+        [-8, -6],
+        [8, -4],
+        [0, 8],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(sx - 6, sy);
+        ctx.lineTo(sx + 6, sy);
+        ctx.moveTo(sx, sy - 6);
+        ctx.lineTo(sx, sy + 6);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawProp(ctx: CanvasRenderingContext2D, prop: PropState, nowSec: number): void {
+    ctx.save();
+    ctx.translate(prop.x, prop.y);
+    ctx.rotate(prop.angle);
+
+    if (prop.kind === 'fuel_barrel') {
+      ctx.fillStyle = '#dc2626';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, prop.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Flame hazard mark
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(0, -7);
+      ctx.lineTo(6, 4);
+      ctx.lineTo(-6, 4);
+      ctx.closePath();
+      ctx.fill();
+    } else if (prop.kind === 'hydrant') {
+      ctx.fillStyle = '#0284c7';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, prop.radius - 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(-7, -3, 14, 6);
+    } else if (prop.kind === 'shortcut_barrier') {
+      const damaged = prop.hp < prop.maxHp * 0.6;
+      ctx.fillStyle = damaged ? '#b45309' : '#f59e0b';
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-10, -prop.radius, 20, prop.radius * 2);
+      ctx.strokeRect(-10, -prop.radius, 20, prop.radius * 2);
+      // Black hazard stripes
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(-10, -prop.radius + 6, 20, 6);
+      ctx.fillRect(-10, prop.radius - 12, 20, 6);
+      if (damaged && Math.floor(nowSec * 8) % 2 === 0) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(-6, -12);
+        ctx.lineTo(4, 0);
+        ctx.lineTo(-4, 12);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawSupplyDrop(
+    ctx: CanvasRenderingContext2D,
+    drop: { x: number; y: number; timer: number; maxTimer: number; landed: boolean },
+    nowSec: number
+  ): void {
+    ctx.save();
+    ctx.translate(drop.x, drop.y);
+    if (!drop.landed) {
+      const prog = 1 - Math.max(0, drop.timer / drop.maxTimer);
+      // Target ground ring
+      ctx.strokeStyle = '#ffd60a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 38 * (1 - prog * 0.45), 0, Math.PI * 2);
+      ctx.stroke();
+      // Falling parachute crate above shadow
+      const alt = (1 - prog) * 140;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 14 + prog * 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(0, -alt - 16, 24, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#ffd60a';
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-12, -alt - 12, 24, 24);
+      ctx.strokeRect(-12, -alt - 12, 24, 24);
+    } else {
+      const pulse = 0.7 + 0.3 * Math.sin(nowSec * 9);
+      ctx.fillStyle = `rgba(255, 214, 10, ${0.28 + pulse * 0.2})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffd60a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-16, -16, 32, 32, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#111827';
+      ctx.font = '900 15px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('★', 0, 6);
+    }
+    ctx.restore();
+  }
+
+  private drawLooseCrown(ctx: CanvasRenderingContext2D, x: number, y: number, nowSec: number): void {
+    const bob = Math.sin(nowSec * 6) * 3;
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.fillStyle = 'rgba(255, 214, 10, 0.35)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd60a';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-14, 10);
+    ctx.lineTo(-14, -8);
+    ctx.lineTo(-5, 0);
+    ctx.lineTo(0, -12);
+    ctx.lineTo(5, 0);
+    ctx.lineTo(14, -8);
+    ctx.lineTo(14, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawBoss(ctx: CanvasRenderingContext2D, boss: BossState, nowSec: number): void {
+    ctx.save();
+    ctx.translate(boss.x, boss.y);
+    ctx.rotate(boss.angle);
+
+    // Massive shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.beginPath();
+    ctx.roundRect(-52, -32, 108, 68, 10);
+    ctx.fill();
+
+    // Armored War Rig hull
+    ctx.fillStyle = boss.phase === 3 ? '#7f1d1d' : '#1e293b';
+    ctx.strokeStyle = boss.phase === 3 ? '#ff3b30' : '#f59e0b';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.roundRect(-54, -34, 108, 68, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Front spiked ram bumper
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(52, -32, 8, 64);
+
+    // 4 Destructible Side Armor Plates (FL, FR, RL, RR)
+    const plateCoords: [number, number][] = [
+      [8, -38],
+      [8, 30],
+      [-40, -38],
+      [-40, 30],
+    ];
+    for (let p = 0; p < 4; p++) {
+      const [px, py] = plateCoords[p];
+      if (boss.armorPlates[p]) {
+        ctx.fillStyle = '#f59e0b';
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 2;
+        ctx.fillRect(px, py, 32, 8);
+        ctx.strokeRect(px, py, 32, 8);
+      }
+    }
+
+    // Exposed glowing reactor core when plates break!
+    const corePulse = 0.6 + 0.4 * Math.sin(nowSec * 12);
+    ctx.fillStyle = boss.phase === 3 ? `rgba(255, 59, 48, ${corePulse})` : '#00f5d4';
+    ctx.beginPath();
+    ctx.arc(-20, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating heavy turret
+    ctx.rotate(boss.turretAngle - boss.angle);
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(10, -7, 26, 5);
+    ctx.fillRect(10, 2, 26, 5);
+
+    ctx.restore();
+
+    // Boss overhead HP bar
+    const hpRatio = Math.max(0, boss.hp / Math.max(1, boss.maxHp));
+    const barW = 92;
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(boss.x - barW * 0.5, boss.y - 54, barW, 8);
+    ctx.fillStyle = boss.phase === 3 ? '#ff3b30' : '#f59e0b';
+    ctx.fillRect(boss.x - barW * 0.5 + 1, boss.y - 53, (barW - 2) * hpRatio, 6);
+    ctx.font = '800 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd60a';
+    ctx.fillText(`WAR RIG · PH ${boss.phase}`, boss.x, boss.y - 58);
   }
 
   private drawBoostPads(ctx: CanvasRenderingContext2D, track: TrackDefinition, nowSec: number): void {
@@ -482,7 +1357,6 @@ export class GameRenderer {
       ctx.fillRect(-pad.length / 2, -pad.width / 2, pad.length, pad.width);
       ctx.strokeRect(-pad.length / 2, -pad.width / 2, pad.length, pad.width);
 
-      // Scrolling glowing chevrons
       for (let i = -1; i <= 1; i++) {
         const cx = i * 28 + (phase - 0.5) * 28;
         ctx.strokeStyle = i === 1 ? '#ffd60a' : '#00f5d4';
@@ -497,8 +1371,8 @@ export class GameRenderer {
     }
   }
 
-  private drawJumpRamps(ctx: CanvasRenderingContext2D, track: TrackDefinition): void {
-    for (const ramp of track.jumpRamps) {
+  private drawJumpRamps(ctx: CanvasRenderingContext2D, ramps: JumpRampDef[]): void {
+    for (const ramp of ramps) {
       ctx.save();
       ctx.translate(ramp.x, ramp.y);
       ctx.rotate(ramp.angle);
@@ -513,14 +1387,13 @@ export class GameRenderer {
       ctx.lineWidth = 2;
       ctx.strokeRect(-ramp.length / 2, -ramp.width / 2, ramp.length, ramp.width);
 
-      // Ramp direction arrows
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
       ctx.lineWidth = 3;
       for (const offset of [-18, 12]) {
         ctx.beginPath();
-        ctx.moveTo(offset - 8, -22);
+        ctx.moveTo(offset - 8, -ramp.width * 0.25);
         ctx.lineTo(offset + 10, 0);
-        ctx.lineTo(offset - 8, 22);
+        ctx.lineTo(offset - 8, ramp.width * 0.25);
         ctx.stroke();
       }
       ctx.restore();
@@ -549,7 +1422,6 @@ export class GameRenderer {
         ctx.lineTo(0, track.roadHalfWidth);
         ctx.stroke();
 
-        // Pylons
         ctx.fillStyle = '#00f5d4';
         ctx.beginPath();
         ctx.arc(0, -track.roadHalfWidth - 6, 8, 0, Math.PI * 2);
@@ -562,25 +1434,27 @@ export class GameRenderer {
 
   private drawPickup(ctx: CanvasRenderingContext2D, p: PickupState, nowSec: number): void {
     const bob = Math.sin(nowSec * 5 + p.id) * 2.5;
-    const colors: Record<PickupState['kind'], { bg: string; glow: string; label: string }> = {
-      track_missile: { bg: '#ff3b30', glow: 'rgba(255, 59, 48, 0.35)', label: 'M' },
-      mine: { bg: '#ff9f0a', glow: 'rgba(255, 159, 10, 0.35)', label: 'X' },
-      orbit_missiles: { bg: '#00d4ff', glow: 'rgba(0, 212, 255, 0.35)', label: 'O' },
-      repair: { bg: '#32d74b', glow: 'rgba(50, 215, 75, 0.38)', label: '+' },
-      nitro: { bg: '#ffd60a', glow: 'rgba(255, 214, 10, 0.38)', label: 'N' },
+    const colors: Record<PickupState['kind'], { bg: string; glow: string }> = {
+      track_missile: { bg: '#ff3b30', glow: 'rgba(255, 59, 48, 0.35)' },
+      mine: { bg: '#ff9f0a', glow: 'rgba(255, 159, 10, 0.35)' },
+      orbit_missiles: { bg: '#00d4ff', glow: 'rgba(0, 212, 255, 0.35)' },
+      caltrops: { bg: '#cbd5e1', glow: 'rgba(203, 213, 225, 0.35)' },
+      oil_slick: { bg: '#bf5af2', glow: 'rgba(191, 90, 242, 0.35)' },
+      ripsaw: { bg: '#f43f5e', glow: 'rgba(244, 63, 94, 0.35)' },
+      emp_pulse: { bg: '#38bdf8', glow: 'rgba(56, 189, 248, 0.38)' },
+      repair: { bg: '#32d74b', glow: 'rgba(50, 215, 75, 0.38)' },
+      nitro: { bg: '#ffd60a', glow: 'rgba(255, 214, 10, 0.38)' },
     };
     const style = colors[p.kind];
 
     ctx.save();
     ctx.translate(p.x, p.y + bob);
 
-    // Glow halo
     ctx.fillStyle = style.glow;
     ctx.beginPath();
     ctx.arc(0, 0, 22, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crate body
     ctx.rotate(nowSec * 1.1 + p.id);
     ctx.fillStyle = '#111827';
     ctx.strokeStyle = style.bg;
@@ -590,9 +1464,10 @@ export class GameRenderer {
     ctx.fill();
     ctx.stroke();
 
-    // Unrotate for crisp icon
     ctx.rotate(-(nowSec * 1.1 + p.id));
     ctx.fillStyle = style.bg;
+    ctx.strokeStyle = style.bg;
+
     if (p.kind === 'repair') {
       ctx.fillRect(-3, -8, 6, 16);
       ctx.fillRect(-8, -3, 16, 6);
@@ -621,12 +1496,43 @@ export class GameRenderer {
         ctx.arc(Math.cos(a) * 6.5, Math.sin(a) * 6.5, 3, 0, Math.PI * 2);
         ctx.fill();
       }
+    } else if (p.kind === 'caltrops') {
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-7, 6);
+      ctx.lineTo(0, -7);
+      ctx.lineTo(7, 6);
+      ctx.moveTo(0, -7);
+      ctx.lineTo(0, 7);
+      ctx.stroke();
+    } else if (p.kind === 'oil_slick') {
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.quadraticCurveTo(8, 2, 0, 8);
+      ctx.quadraticCurveTo(-8, 2, 0, -8);
+      ctx.fill();
+    } else if (p.kind === 'ripsaw') {
+      ctx.beginPath();
+      for (let k = 0; k < 12; k++) {
+        const r = k % 2 === 0 ? 8.5 : 5;
+        const a = (k * Math.PI) / 6;
+        if (k === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+    } else if (p.kind === 'emp_pulse') {
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 3, 0, Math.PI * 2);
+      ctx.fill();
     } else {
-      // Mine spiky dot
       ctx.beginPath();
       ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = style.bg;
       ctx.lineWidth = 2;
       for (let i = 0; i < 4; i++) {
         const a = (i * Math.PI) / 4;
@@ -644,10 +1550,12 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     car: CarState,
     isLocal: boolean,
+    isBounty: boolean,
+    isNemesis: boolean,
+    state: GameState,
     nowSec: number
   ): void {
     if (!car.alive) {
-      // Charred wreck hull while waiting to respawn
       ctx.save();
       ctx.translate(car.x, car.y);
       ctx.rotate(car.angle);
@@ -666,94 +1574,254 @@ export class GameRenderer {
     const shadowOffset = 4 + car.z * 0.65;
     const isHeavy = car.carClass === 'heavy';
     const isLight = car.carClass === 'light';
-    const carLen = isHeavy ? CAR_LENGTH + 4 : isLight ? CAR_LENGTH - 2 : CAR_LENGTH;
-    const carWid = isHeavy ? CAR_WIDTH + 5 : isLight ? CAR_WIDTH - 2 : CAR_WIDTH;
+    const isBike = car.carClass === 'bike';
+    const isChariot = car.carClass === 'chariot';
+    const carLen = isHeavy ? CAR_LENGTH + 5 : isBike ? 36 : isLight ? CAR_LENGTH - 2 : CAR_LENGTH;
+    const carWid = isHeavy ? CAR_WIDTH + 6 : isBike ? 13 : isLight ? CAR_WIDTH - 2 : CAR_WIDTH;
 
-    // Ground drop shadow (shifts when airborne off a jump ramp!)
+    // Ground drop shadow
     ctx.save();
     ctx.translate(car.x + shadowOffset, car.y + shadowOffset);
     ctx.rotate(car.angle);
     ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.18, 0.42 - car.z * 0.004)})`;
     ctx.beginPath();
-    ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, 6);
+    ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, isBike ? 6 : 6);
     ctx.fill();
     ctx.restore();
 
-    // Car body
     ctx.save();
     ctx.translate(car.x, car.y);
     ctx.scale(jumpScale, jumpScale);
     ctx.rotate(car.angle);
 
-    // Nitro exhaust flames
-    if (car.boosting) {
+    // Slipstream / Slingshot wake ribbons!
+    if (car.drafting || car.slingshotTimer > 0) {
+      ctx.strokeStyle = car.slingshotTimer > 0 ? '#ffd60a' : 'rgba(0, 245, 212, 0.7)';
+      ctx.lineWidth = 2.5;
+      for (const sy of [-carWid * 0.55, carWid * 0.55]) {
+        ctx.beginPath();
+        ctx.moveTo(carLen * 0.4, sy);
+        ctx.lineTo(-carLen * 0.85, sy * 1.15);
+        ctx.stroke();
+      }
+    }
+
+    // Custom-colored Nitro / Slingshot Exhaust Flames!
+    if (car.boosting || car.slingshotTimer > 0) {
+      const [outerCol, innerCol] = FLAME_PALETTE[car.cosmetics?.flameColor ?? 'classic'];
       const fl = 14 + Math.random() * 14;
-      ctx.fillStyle = '#00f5d4';
+      ctx.fillStyle = outerCol;
       ctx.beginPath();
-      ctx.moveTo(-carLen / 2, -7);
-      ctx.lineTo(-carLen / 2 - fl, -4);
-      ctx.lineTo(-carLen / 2, -1);
-      ctx.moveTo(-carLen / 2, 1);
-      ctx.lineTo(-carLen / 2 - fl, 4);
-      ctx.lineTo(-carLen / 2, 7);
+      ctx.moveTo(-carLen / 2, -carWid * 0.28);
+      ctx.lineTo(-carLen / 2 - fl, 0);
+      ctx.lineTo(-carLen / 2, carWid * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = innerCol;
+      ctx.beginPath();
+      ctx.moveTo(-carLen / 2, -carWid * 0.14);
+      ctx.lineTo(-carLen / 2 - fl * 0.6, 0);
+      ctx.lineTo(-carLen / 2, carWid * 0.14);
+      ctx.closePath();
       ctx.fill();
     }
 
-    // Tires
-    ctx.fillStyle = '#0c0f14';
-    ctx.fillRect(-16, -carWid / 2 - 2.5, 11, 4);
-    ctx.fillRect(6, -carWid / 2 - 2.5, 11, 4);
-    ctx.fillRect(-16, carWid / 2 - 1.5, 11, 4);
-    ctx.fillRect(6, carWid / 2 - 1.5, 11, 4);
-
-    // Armored rally chassis
-    ctx.fillStyle = car.color;
-    ctx.beginPath();
-    ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, isHeavy ? 4 : 7);
-    ctx.fill();
-
-    // Dark outline + local player subtle highlight
-    ctx.strokeStyle = isLocal ? '#ffffff' : isHeavy ? '#94a3b8' : '#111827';
-    ctx.lineWidth = isLocal ? 2.2 : isHeavy ? 2.2 : 1.6;
-    ctx.stroke();
-
-    // Racing stripe
-    ctx.fillStyle = 'rgba(255,255,255,0.28)';
-    ctx.fillRect(-carLen / 2 + 2, -3.5, carLen - 6, 7);
-
-    // Tinted cabin / windshield
-    ctx.fillStyle = '#111827';
-    ctx.beginPath();
-    ctx.roundRect(-9, -carWid / 2 + 4, 19, carWid - 8, 4);
-    ctx.fill();
-
-    // Windshield glare
-    ctx.fillStyle = 'rgba(180, 230, 255, 0.35)';
-    ctx.fillRect(4, -carWid / 2 + 5.5, 4, carWid - 11);
-
-    // Class-distinctive hardware: Heavy armored bull-bar & roof plating, or Light rear spoiler
-    if (isHeavy) {
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(carLen / 2 - 1, -carWid / 2 - 1, 4.5, carWid + 2);
-      ctx.strokeStyle = 'rgba(203, 213, 225, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-carLen / 2 + 5, -carWid / 2 + 2, 8, carWid - 4);
-    } else if (isLight) {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(-carLen / 2 - 2, -carWid / 2 + 1, 4, carWid - 2);
+    // Ben-Hur Gladiator Spinning Wheel-Hub Scythes!
+    if (isChariot) {
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(-2, side * (carWid * 0.5 + 8));
+        ctx.rotate(car.scytheSpin * side);
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.fillStyle = '#ffd60a';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (let b = 0; b < 3; b++) {
+          const a = (b * Math.PI * 2) / 3;
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(a) * 11, Math.sin(a) * 11);
+        }
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
-    // Hood-mounted Twin Machine Gun Barrels
-    ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(carLen / 2 - 4, -7.5, 9, 2.5);
-    ctx.fillRect(carLen / 2 - 4, 5, 9, 2.5);
+    // Slasher Bike silhouette vs 4-wheel car chassis!
+    if (isBike) {
+      // Front & rear inline tires
+      ctx.fillStyle = '#0c0f14';
+      ctx.fillRect(-carLen / 2 - 2, -3.5, 11, 7);
+      ctx.fillRect(carLen / 2 - 9, -3.5, 11, 7);
+      // Sleek bike fairing
+      ctx.fillStyle = car.color;
+      ctx.strokeStyle = isLocal ? '#ffffff' : '#111827';
+      ctx.lineWidth = isLocal ? 2.2 : 1.6;
+      ctx.beginPath();
+      ctx.roundRect(-carLen / 2 + 2, -carWid / 2, carLen - 4, carWid, 6);
+      ctx.fill();
+      ctx.stroke();
+      // Handlebars
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(8, -10);
+      ctx.lineTo(8, 10);
+      ctx.stroke();
+      // Rider helmet
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(-2, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, -3.5, 4, 7);
 
-    // Headlight cones
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(carLen / 2 - 2, -carWid / 2 + 2, 3, 4);
-    ctx.fillRect(carLen / 2 - 2, carWid / 2 - 6, 3, 4);
+      // Animated side bat/machete cleave slash arc!
+      if (car.meleeSwingTimer > 0) {
+        const side = car.meleeSwingSide;
+        ctx.strokeStyle = '#ffd60a';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, side * 6, 30, side > 0 ? 0.15 : -Math.PI + 0.15, side > 0 ? Math.PI - 0.15 : -0.15);
+        ctx.stroke();
+      }
+    } else {
+      // 4 Tires
+      ctx.fillStyle = '#0c0f14';
+      ctx.fillRect(-16, -carWid / 2 - 2.5, 11, 4);
+      ctx.fillRect(6, -carWid / 2 - 2.5, 11, 4);
+      ctx.fillRect(-16, carWid / 2 - 1.5, 11, 4);
+      ctx.fillRect(6, carWid / 2 - 1.5, 11, 4);
 
-    // Stop-in-place Field Repair glowing green ring!
+      // Main chassis
+      ctx.fillStyle = car.color;
+      ctx.beginPath();
+      ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, isHeavy ? 4 : 7);
+      ctx.fill();
+      ctx.strokeStyle = isLocal ? '#ffffff' : isHeavy ? '#94a3b8' : '#111827';
+      ctx.lineWidth = isLocal ? 2.2 : isHeavy ? 2.2 : 1.6;
+      ctx.stroke();
+
+      // Equipped Cosmetics: Livery!
+      const livery = car.cosmetics?.livery ?? 'none';
+      if (livery === 'stripes') {
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.fillRect(-carLen / 2 + 2, -4.5, carLen - 5, 3);
+        ctx.fillRect(-carLen / 2 + 2, 1.5, carLen - 5, 3);
+      } else if (livery === 'flames') {
+        ctx.fillStyle = '#ffd60a';
+        ctx.beginPath();
+        ctx.moveTo(carLen / 2 - 2, -carWid * 0.35);
+        ctx.lineTo(0, -carWid * 0.2);
+        ctx.lineTo(6, 0);
+        ctx.lineTo(-4, carWid * 0.2);
+        ctx.lineTo(carLen / 2 - 2, carWid * 0.35);
+        ctx.closePath();
+        ctx.fill();
+      } else if (livery === 'hazard') {
+        ctx.fillStyle = 'rgba(17, 24, 39, 0.55)';
+        for (let hx = -carLen / 2 + 4; hx < carLen / 2 - 6; hx += 10) {
+          ctx.fillRect(hx, -carWid / 2 + 2, 4, carWid - 4);
+        }
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        ctx.fillRect(-carLen / 2 + 2, -3.5, carLen - 6, 7);
+      }
+
+      // Cabin / windshield
+      ctx.fillStyle = '#111827';
+      ctx.beginPath();
+      ctx.roundRect(-9, -carWid / 2 + 4, 19, carWid - 8, 4);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(180, 230, 255, 0.35)';
+      ctx.fillRect(4, -carWid / 2 + 5.5, 4, carWid - 11);
+
+      // Deliverator Plow (glows amber when boost-locked!)
+      if (isHeavy) {
+        ctx.fillStyle = car.boosting ? '#ffd60a' : '#cbd5e1';
+        ctx.beginPath();
+        ctx.moveTo(carLen / 2 - 1, -carWid / 2 - 2);
+        ctx.lineTo(carLen / 2 + 7, -carWid / 2 + 3);
+        ctx.lineTo(carLen / 2 + 7, carWid / 2 - 3);
+        ctx.lineTo(carLen / 2 - 1, carWid / 2 + 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Equipped Cosmetics: Roof Mods (Spoiler / Bullbar / Siren / Aero Wings)!
+      const mod = car.cosmetics?.roofMod ?? 'none';
+      if (mod === 'spoiler' || (mod === 'none' && isLight)) {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(-carLen / 2 - 2, -carWid / 2 + 1, 4.5, carWid - 2);
+      } else if (mod === 'bullbar') {
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(carLen / 2 + 3, -carWid / 2);
+        ctx.lineTo(carLen / 2 + 3, carWid / 2);
+        ctx.stroke();
+      } else if (mod === 'siren') {
+        const flash = Math.floor(nowSec * 12) % 2 === 0;
+        ctx.fillStyle = flash ? '#ff3b30' : '#0284c7';
+        ctx.fillRect(-3, -7, 5, 7);
+        ctx.fillStyle = flash ? '#0284c7' : '#ff3b30';
+        ctx.fillRect(-3, 0, 5, 7);
+      } else if (mod === 'wings') {
+        ctx.fillStyle = '#ffd60a';
+        ctx.beginPath();
+        ctx.moveTo(-4, -carWid / 2);
+        ctx.lineTo(-14, -carWid / 2 - 6);
+        ctx.lineTo(-14, -carWid / 2);
+        ctx.moveTo(-4, carWid / 2);
+        ctx.lineTo(-14, carWid / 2 + 6);
+        ctx.lineTo(-14, carWid / 2);
+        ctx.fill();
+      }
+
+      // Twin hood machine guns
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(carLen / 2 - 4, -7.5, 9, 2.5);
+      ctx.fillRect(carLen / 2 - 4, 5, 9, 2.5);
+
+      // Headlights
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(carLen / 2 - 2, -carWid / 2 + 2, 3, 4);
+      ctx.fillRect(carLen / 2 - 2, carWid / 2 - 6, 3, 4);
+
+      // Battle scorch scars when damaged (<50% HP)
+      if (car.hp < car.maxHp * 0.5) {
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-6, -4);
+        ctx.lineTo(5, 4);
+        ctx.moveTo(4, -5);
+        ctx.lineTo(-4, 5);
+        ctx.stroke();
+      }
+    }
+
+    // Status overlays: Burn glow / EMP static / Puncture sparks
+    if (car.burnTimer > 0) {
+      ctx.strokeStyle = '#ff9f0a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, carLen * 0.55, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (car.empSlowTimer > 0) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, carLen * 0.6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Stop-in-place Field Repair green ring
     if (car.repairing) {
       const ratio = Math.max(0, Math.min(1, car.hp / Math.max(1, car.maxHp)));
       ctx.strokeStyle = 'rgba(50, 215, 75, 0.28)';
@@ -761,9 +1829,7 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, 0, carLen * 0.72, 0, Math.PI * 2);
       ctx.stroke();
-
       ctx.strokeStyle = '#32d74b';
-      ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(0, 0, carLen * 0.72, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
       ctx.stroke();
@@ -780,7 +1846,23 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // Orbiting Missiles flying around the car!
+    // Danger-Close Incoming Missile Flare-Dodge Closing Ring!
+    if (isLocal && car.incomingMissileDist > 0) {
+      const norm = Math.max(0.2, car.incomingMissileDist / FLARE_DODGE_WINDOW_DIST);
+      ctx.save();
+      ctx.strokeStyle = '#ff3b30';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(car.x, car.y, 26 + norm * 32, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.font = '900 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd60a';
+      ctx.fillText('BOOST -> FLARE!', car.x, car.y + 42);
+      ctx.restore();
+    }
+
+    // Orbiting Missiles
     if (car.orbitMissiles.length > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(0, 212, 255, 0.25)';
@@ -790,14 +1872,12 @@ export class GameRenderer {
       ctx.arc(car.x, car.y, ORBIT_RADIUS, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
-
       for (const om of car.orbitMissiles) {
         const ox = car.x + Math.cos(om.angleOffset) * ORBIT_RADIUS;
         const oy = car.y + Math.sin(om.angleOffset) * ORBIT_RADIUS;
-        const tang = om.angleOffset + Math.PI * 0.5;
         ctx.save();
         ctx.translate(ox, oy);
-        ctx.rotate(tang);
+        ctx.rotate(om.angleOffset + Math.PI * 0.5);
         ctx.fillStyle = '#00f5d4';
         ctx.beginPath();
         ctx.moveTo(10, 0);
@@ -806,49 +1886,116 @@ export class GameRenderer {
         ctx.lineTo(-7, 5);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = '#ffd60a';
-        ctx.beginPath();
-        ctx.arc(-7, 0, 3, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
       }
       ctx.restore();
     }
 
-    // Floating Name + Compact Health Bar
-    const barY = car.y - 30 - car.z * 0.35;
-    const barW = 36;
-    const hpRatio = Math.max(0, car.hp / car.maxHp);
-    ctx.fillStyle = 'rgba(10, 14, 20, 0.72)';
-    ctx.fillRect(car.x - barW / 2, barY, barW, 5);
-    ctx.fillStyle = hpRatio > 0.5 ? '#32d74b' : hpRatio > 0.25 ? '#ffd60a' : '#ff3b30';
-    ctx.fillRect(car.x - barW / 2 + 1, barY + 1, (barW - 2) * hpRatio, 3);
+    // Mode badges: Hot-Fuse Bomb, Vault Crown, Most-Wanted Bounty, Nemesis, Sumo Knockback %!
+    const topY = car.y - 32 - car.z * 0.35;
+    const badgeY = state.config.mode === 'sumo' ? topY - 22 : topY - 17;
 
-    ctx.font = '700 10px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
-    ctx.fillText(car.name, car.x, barY - 3);
+    if (car.hasBomb) {
+      const pulse = 0.6 + 0.4 * Math.sin(nowSec * 16);
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 59, 48, ${pulse})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(car.x, car.y, 34, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.font = '900 18px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff3b30';
+      ctx.fillText(`💣 ${Math.ceil(state.bombTimer)}`, car.x, badgeY - 2);
+      ctx.restore();
+    } else if (car.hasCrown || isBounty) {
+      ctx.save();
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd60a';
+      ctx.fillText(car.hasCrown ? '👑 CROWN' : '★ BOUNTY', car.x, badgeY);
+      ctx.restore();
+    } else if (isNemesis) {
+      ctx.save();
+      ctx.font = '900 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff3b30';
+      ctx.fillText('⚔ NEMESIS', car.x, badgeY);
+      ctx.restore();
+    }
+
+    // Comic roof taunt bubble (HONK!, mid-jump sunglasses, dizzy stars!)
+    if (car.tauntTimer > 0 && car.tauntText) {
+      ctx.save();
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      const txt =
+        car.tauntText === 'COOL' ? '🕶️ AIR!' : car.tauntText === 'DIZZY' ? '💫' : car.tauntText;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(txt, car.x + 1, badgeY - 13);
+      ctx.fillStyle = '#ffd60a';
+      ctx.fillText(txt, car.x, badgeY - 14);
+      ctx.restore();
+    }
+
+    // Floating Name + Health Bar (or Knockback % in Sumo!)
+    if (state.config.mode === 'sumo') {
+      ctx.font = '900 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = car.knockbackPct > 120 ? '#ff3b30' : car.knockbackPct > 60 ? '#ffd60a' : '#32d74b';
+      ctx.fillText(`${Math.round(car.knockbackPct)}%`, car.x, topY + 3);
+      ctx.font = '700 10px system-ui, sans-serif';
+      ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
+      ctx.fillText(car.name, car.x, topY - 9);
+    } else {
+      const barW = 36;
+      const hpRatio = Math.max(0, car.hp / car.maxHp);
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.72)';
+      ctx.fillRect(car.x - barW / 2, topY, barW, 5);
+      ctx.fillStyle = hpRatio > 0.5 ? '#32d74b' : hpRatio > 0.25 ? '#ffd60a' : '#ff3b30';
+      ctx.fillRect(car.x - barW / 2 + 1, topY + 1, (barW - 2) * hpRatio, 3);
+
+      ctx.font = '700 10px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
+      ctx.fillText(car.name, car.x, topY - 3);
+    }
   }
 
-  private drawAimLock(ctx: CanvasRenderingContext2D, car: CarState, target: CarState): void {
+  private drawAimLockPoint(ctx: CanvasRenderingContext2D, car: CarState, tx: number, ty: number): void {
     const progress = Math.min(1, car.mgLockTime / MG_LOCK_DELAY);
     const locked = progress >= 1;
-
     ctx.save();
     ctx.strokeStyle = locked ? 'rgba(255, 59, 48, 0.85)' : 'rgba(255, 214, 10, 0.55)';
     ctx.lineWidth = locked ? 2 : 1.4;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
     ctx.moveTo(car.x + Math.cos(car.angle) * 24, car.y + Math.sin(car.angle) * 24);
-    ctx.lineTo(target.x, target.y);
+    ctx.lineTo(tx, ty);
     ctx.stroke();
     ctx.setLineDash([]);
-
-    // Contracting lock diamond on target
     const rad = 28 - progress * 8;
-    ctx.translate(target.x, target.y);
+    ctx.translate(tx, ty);
     ctx.rotate(Math.PI / 4);
     ctx.strokeRect(-rad * 0.7, -rad * 0.7, rad * 1.4, rad * 1.4);
+    ctx.restore();
+  }
+
+  private drawRainOverlay(ctx: CanvasRenderingContext2D, nowSec: number): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 24, 38, 0.14)';
+    ctx.fillRect(0, 0, this.width, this.height);
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.36)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    const count = 34;
+    for (let i = 0; i < count; i++) {
+      const rx = ((i * 197.3 + nowSec * 210) % (this.width + 60)) - 30;
+      const ry = ((i * 113.7 + nowSec * 680) % (this.height + 60)) - 30;
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx - 9, ry + 26);
+    }
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -863,28 +2010,30 @@ export class GameRenderer {
       const fy = Math.sin(car.angle);
       const rx = -fy;
       const ry = fx;
-      const lx = car.x - fx * 14 - rx * 9;
-      const ly = car.y - fy * 14 - ry * 9;
-      const wx = car.x - fx * 14 + rx * 9;
-      const wy = car.y - fy * 14 + ry * 9;
+      const halfAxle = car.carClass === 'bike' ? 2 : 9;
+      const lx = car.x - fx * 14 - rx * halfAxle;
+      const ly = car.y - fy * 14 - ry * halfAxle;
+      const wx = car.x - fx * 14 + rx * halfAxle;
+      const wy = car.y - fy * 14 + ry * halfAxle;
 
       const prev = this.prevWheelPos.get(car.id);
       if (car.drifting && prev && Math.hypot(lx - prev.lx, ly - prev.ly) < 40) {
         this.skids.push({ x1: prev.lx, y1: prev.ly, x2: lx, y2: ly, alpha: 0.42 });
-        this.skids.push({ x1: prev.rx, y1: prev.ry, x2: wx, y2: wy, alpha: 0.42 });
+        if (car.carClass !== 'bike') {
+          this.skids.push({ x1: prev.rx, y1: prev.ry, x2: wx, y2: wy, alpha: 0.42 });
+        }
         if (this.skids.length > 360) this.skids.splice(0, 20);
       }
       this.prevWheelPos.set(car.id, { lx, ly, rx: wx, ry: wy });
 
-      // Damage smoke & embers when HP < 45% (classic Death Rally visual feedback!)
-      if (car.hp < 45 && Math.random() < (car.hp < 22 ? 0.55 : 0.25)) {
+      if (car.hp < car.maxHp * 0.45 && Math.random() < (car.hp < car.maxHp * 0.22 ? 0.5 : 0.22)) {
         this.addParticle(
           car.x + fx * 10 + (Math.random() - 0.5) * 6,
           car.y + fy * 10 + (Math.random() - 0.5) * 6,
           (Math.random() - 0.5) * 30,
           (Math.random() - 0.5) * 30,
           4 + Math.random() * 4,
-          car.hp < 22 && Math.random() < 0.4 ? '#ff595e' : '#64748b',
+          car.hp < car.maxHp * 0.22 && Math.random() < 0.4 ? '#ff595e' : '#64748b',
           0.42
         );
       }
@@ -974,15 +2123,15 @@ export class GameRenderer {
     }
   }
 
-  private drawOffscreenCheckpointPointer(
+  private drawOffscreenPointer(
     ctx: CanvasRenderingContext2D,
-    track: TrackDefinition,
-    car: CarState,
-    cam: CameraState
+    wx: number,
+    wy: number,
+    cam: CameraState,
+    color: string
   ): void {
-    const cp = track.checkpoints[car.nextCheckpoint];
-    const sx = (cp.x - cam.x) * cam.zoom + this.width * 0.5;
-    const sy = (cp.y - cam.y) * cam.zoom + this.height * 0.5;
+    const sx = (wx - cam.x) * cam.zoom + this.width * 0.5;
+    const sy = (wy - cam.y) * cam.zoom + this.height * 0.5;
     const margin = 46;
     if (sx > margin && sx < this.width - margin && sy > margin && sy < this.height - margin) {
       return;
@@ -997,7 +2146,7 @@ export class GameRenderer {
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(ang);
-    ctx.fillStyle = '#00f5d4';
+    ctx.fillStyle = color;
     ctx.beginPath();
     ctx.moveTo(12, 0);
     ctx.lineTo(-8, -8);
@@ -1014,10 +2163,10 @@ export class GameRenderer {
     state: GameState,
     localPlayerId: string | null
   ): void {
-    const mapW = this.width < 520 ? 96 : 138;
+    const mapW = this.width < 520 ? 84 : 138;
     const mapH = Math.round(mapW * (track.worldHeight / track.worldWidth));
-    const padX = 14;
-    const padY = this.width < 520 ? 58 : 66;
+    const padX = 12;
+    const padY = this.width < 520 ? 54 : 66;
     const x0 = this.width - mapW - padX;
     const y0 = padY;
 
@@ -1033,22 +2182,35 @@ export class GameRenderer {
     const scaleX = (mapW - 14) / track.worldWidth;
     const scaleY = (mapH - 14) / track.worldHeight;
 
-    ctx.beginPath();
-    for (let i = 0; i < track.samples.length; i += 2) {
-      const s = track.samples[i];
-      const mx = x0 + 7 + s.x * scaleX;
-      const my = y0 + 7 + s.y * scaleY;
-      if (i === 0) ctx.moveTo(mx, my);
-      else ctx.lineTo(mx, my);
+    if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
+      ctx.beginPath();
+      ctx.arc(
+        x0 + 7 + track.arenaCenter.x * scaleX,
+        y0 + 7 + track.arenaCenter.y * scaleY,
+        (state.config.mode === 'sumo' ? state.arenaRadius : track.arenaBaseRadius) * scaleX,
+        0,
+        Math.PI * 2
+      );
+      ctx.strokeStyle = state.config.mode === 'sumo' ? '#ff3b30' : 'rgba(203, 213, 225, 0.5)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      for (let i = 0; i < track.samples.length; i += 2) {
+        const s = track.samples[i];
+        const mx = x0 + 7 + s.x * scaleX;
+        const my = y0 + 7 + s.y * scaleY;
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.lineTo(mx, my);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
+      ctx.lineWidth = 4;
+      ctx.stroke();
     }
-    ctx.closePath();
-    ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
-    ctx.lineWidth = 4;
-    ctx.stroke();
 
-    // Active next checkpoint dot
     const localCar = state.cars.find((c) => c.id === localPlayerId);
-    if (localCar) {
+    if (localCar && state.config.mode === 'race') {
       const cp = track.checkpoints[localCar.nextCheckpoint];
       ctx.fillStyle = '#00f5d4';
       ctx.beginPath();
@@ -1056,7 +2218,13 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // Cars
+    if (state.boss?.alive) {
+      ctx.fillStyle = '#ff3b30';
+      ctx.beginPath();
+      ctx.arc(x0 + 7 + state.boss.x * scaleX, y0 + 7 + state.boss.y * scaleY, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     for (const car of state.cars) {
       if (!car.alive) continue;
       const cx = x0 + 7 + car.x * scaleX;

@@ -148,6 +148,7 @@ export async function createSupcarServer(opts?: {
             name: msg.name || 'RACER',
             color: msg.color || '#ff3b30',
             carClass: msg.carClass,
+            cosmetics: msg.cosmetics,
             ws,
           });
           broadcastRoomList(wss, rooms);
@@ -160,10 +161,13 @@ export async function createSupcarServer(opts?: {
               name: msg.name || 'HOST',
               color: msg.color || '#ff3b30',
               carClass: msg.carClass,
+              cosmetics: msg.cosmetics,
               ws,
             },
             {
               trackId: msg.trackId,
+              mode: msg.mode,
+              weather: msg.weather,
               botCount: msg.botCount,
               laps: msg.laps,
               isPublic: msg.isPublic,
@@ -179,6 +183,7 @@ export async function createSupcarServer(opts?: {
               name: msg.name || 'RACER',
               color: msg.color || '#00d4ff',
               carClass: msg.carClass,
+              cosmetics: msg.cosmetics,
               ws,
             },
             msg.code || ''
@@ -202,6 +207,8 @@ export async function createSupcarServer(opts?: {
           if (room) {
             room.updateConfig(playerId, {
               trackId: msg.trackId,
+              mode: msg.mode,
+              weather: msg.weather,
               botCount: msg.botCount,
               laps: msg.laps,
               isPublic: msg.isPublic,
@@ -218,6 +225,7 @@ export async function createSupcarServer(opts?: {
               name: msg.name,
               color: msg.color,
               carClass: msg.carClass,
+              cosmetics: msg.cosmetics,
             });
             broadcastRoomList(wss, rooms);
           }
@@ -263,6 +271,7 @@ export async function createSupcarServer(opts?: {
               name: msg.name || 'RACER',
               color: msg.color || '#ff3b30',
               carClass: msg.carClass,
+              cosmetics: msg.cosmetics,
               ws,
             });
             broadcastRoomList(wss, rooms);

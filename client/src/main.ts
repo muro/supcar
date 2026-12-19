@@ -4,16 +4,30 @@ import {
   CAR_PALETTE,
   CarClassId,
   DEFAULT_LAPS,
+  GAME_MODES,
   GameEvent,
+  GameModeId,
   GameState,
   LanInfo,
   MG_LOCK_DELAY,
   RoomSummary,
   SpecialWeaponType,
+  TRACKS,
   TrackId,
+  WeatherSetting,
 } from '@supcar/shared';
 import { addCameraImpulse, createCamera, updateDynamicCamera } from './camera.js';
 import { SoundEngine } from './audio.js';
+import {
+  FLAME_ITEMS,
+  getGarageLevel,
+  HORN_ITEMS,
+  LIVERY_ITEMS,
+  loadGarageProfile,
+  recordMatchReward,
+  ROOF_MOD_ITEMS,
+  saveGarageProfile,
+} from './cosmetics.js';
 import { InputController, SteerMode } from './input.js';
 import { NetworkClient } from './network.js';
 import { renderQrSvg } from './qr.js';
@@ -55,6 +69,10 @@ function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: st
   if (!weapon) return { main: 'MG', sub: 'FIRE' };
   if (weapon === 'mine') return { main: `MINE ×${ammo}`, sub: 'DROP' };
   if (weapon === 'track_missile') return { main: `MISSILE ×${ammo}`, sub: 'LAUNCH' };
+  if (weapon === 'caltrops') return { main: `SPIKES ×${ammo}`, sub: 'DROP' };
+  if (weapon === 'oil_slick') return { main: `OIL ×${ammo}`, sub: 'SLICK' };
+  if (weapon === 'ripsaw') return { main: `SAW ×${ammo}`, sub: 'RICOCHET' };
+  if (weapon === 'emp_pulse') return { main: 'EMP NOVA', sub: 'SHOCK' };
   return { main: 'ORBIT', sub: 'SPIN x3' };
 }
 
@@ -87,9 +105,12 @@ function bootstrap(): void {
 
   const connBadge = byId<HTMLElement>('conn-badge');
   const gamepadBadge = byId<HTMLElement>('gamepad-badge');
+  const garagePill = byId<HTMLElement>('garage-pill');
   const nameInput = byId<HTMLInputElement>('player-name-input');
   const classPicker = byId<HTMLElement>('class-picker');
   const classTagline = byId<HTMLElement>('class-tagline');
+  const homeModePicker = byId<HTMLElement>('home-mode-picker');
+  const homeModeTagline = byId<HTMLElement>('home-mode-tagline');
   const colorPicker = byId<HTMLElement>('color-picker');
   const homeError = byId<HTMLElement>('home-error');
   const serverActions = byId<HTMLElement>('server-actions');
@@ -107,7 +128,10 @@ function bootstrap(): void {
   const readySummary = byId<HTMLElement>('ready-summary');
   const guestWaitHint = byId<HTMLElement>('guest-wait-hint');
   const hostControls = byId<HTMLElement>('host-controls');
+  const modeSelector = byId<HTMLElement>('mode-selector');
   const trackSelector = byId<HTMLElement>('track-selector');
+  const weatherSelector = byId<HTMLElement>('weather-selector');
+  const lapsGroup = byId<HTMLElement>('laps-group');
   const lapsSelector = byId<HTMLElement>('laps-selector');
   const botCountRange = byId<HTMLInputElement>('bot-count-range');
   const botCountVal = byId<HTMLElement>('bot-count-val');
@@ -119,9 +143,15 @@ function bootstrap(): void {
   const hudRank = byId<HTMLElement>('hud-rank');
   const hudScore = byId<HTMLElement>('hud-score');
   const hudTimer = byId<HTMLElement>('hud-timer');
+  const hudLapLabel = byId<HTMLElement>('hud-lap-label');
   const hudLap = byId<HTMLElement>('hud-lap');
+  const bossHudBar = byId<HTMLElement>('boss-hud-bar');
+  const bossHudTitle = byId<HTMLElement>('boss-hud-title');
+  const bossHudHp = byId<HTMLElement>('boss-hud-hp');
+  const bossHudFill = byId<HTMLElement>('boss-hud-fill');
   const killFeedEl = byId<HTMLUListElement>('kill-feed');
   const countdownBanner = byId<HTMLElement>('countdown-banner');
+  const hudHpLabel = byId<HTMLElement>('hud-hp-label');
   const hudHpFill = byId<HTMLElement>('hud-hp-fill');
   const hudNitroFill = byId<HTMLElement>('hud-nitro-fill');
   const hudMgStatus = byId<HTMLElement>('hud-mg-status');
@@ -141,15 +171,25 @@ function bootstrap(): void {
   const tiltIndicator = byId<HTMLElement>('tilt-indicator');
   const touchFireBtn = byId<HTMLButtonElement>('touch-fire-btn');
   const touchBoostBtn = byId<HTMLButtonElement>('touch-boost-btn');
+  const touchHornBtn = byId<HTMLButtonElement>('touch-horn-btn');
   const fireBtnLabel = byId<HTMLElement>('fire-btn-label');
   const fireBtnSub = byId<HTMLElement>('fire-btn-sub');
 
+  const resultsEyebrow = byId<HTMLElement>('results-eyebrow');
   const winnerHeading = byId<HTMLElement>('winner-heading');
+  const resultsXpBanner = byId<HTMLElement>('results-xp-banner');
+  const awardsGrid = byId<HTMLElement>('awards-grid');
   const resultsList = byId<HTMLOListElement>('results-list');
   const btnRematch = byId<HTMLButtonElement>('btn-rematch');
 
   // Native Modal Dialogs
   const pauseDialog = byId<HTMLDialogElement>('pause-dialog');
+  const garageDialog = byId<HTMLDialogElement>('garage-dialog');
+  const garageSummary = byId<HTMLElement>('garage-summary');
+  const garageLiveries = byId<HTMLElement>('garage-liveries');
+  const garageRoofs = byId<HTMLElement>('garage-roofs');
+  const garageFlames = byId<HTMLElement>('garage-flames');
+  const garageHorns = byId<HTMLElement>('garage-horns');
   const btnPauseToLobby = byId<HTMLButtonElement>('btn-pause-to-lobby');
   const lanDialog = byId<HTMLDialogElement>('lan-dialog');
   const lanQrBox = byId<HTMLElement>('lan-qr-box');
@@ -178,8 +218,7 @@ function bootstrap(): void {
   const dlgTiltActions = byId<HTMLElement>('dlg-tilt-actions');
   const dlgControlsStatus = byId<HTMLElement>('dlg-controls-status');
 
-  // Always reset dialog.returnValue on close per dialog best practices
-  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog]) {
+  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog]) {
     dlg.addEventListener('close', () => {
       dlg.returnValue = '';
       scanner.stop(hostScanVideo);
@@ -189,10 +228,9 @@ function bootstrap(): void {
     });
   }
 
-  // Pressing Esc during a race opens the Quit / Race Menu dialog cleanly
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape') return;
-    if (pauseDialog.open || lanDialog.open || p2pDialog.open || controlsDialog.open) return;
+    if (pauseDialog.open || lanDialog.open || p2pDialog.open || controlsDialog.open || garageDialog.open) return;
     const phase = net.latestState?.phase;
     if (phase === 'countdown' || phase === 'racing') {
       e.preventDefault();
@@ -200,14 +238,13 @@ function bootstrap(): void {
     }
   });
 
-  // Persisted racer prefs
+  // Persisted racer prefs & Local Garage Passport
+  const garage = loadGarageProfile();
   let selectedColor: string =
     localStorage.getItem('supcar_color') || CAR_PALETTE[Math.floor(Math.random() * CAR_PALETTE.length)];
-  const savedClass = localStorage.getItem('supcar_class');
-  let selectedClass: CarClassId =
-    savedClass === 'light' || savedClass === 'balanced' || savedClass === 'heavy'
-      ? savedClass
-      : 'balanced';
+  const savedClass = localStorage.getItem('supcar_class') as CarClassId | null;
+  let selectedClass: CarClassId = savedClass && CAR_CLASSES[savedClass] ? savedClass : 'balanced';
+  let selectedMode: GameModeId = 'race';
   nameInput.value = localStorage.getItem('supcar_name') || `RACER${Math.floor(10 + Math.random() * 89)}`;
   let forceShowTouch = false;
   let lanInfo: LanInfo | null = null;
@@ -215,6 +252,94 @@ function bootstrap(): void {
   let currentAnswerCode = '';
   let lastCountdownNum = -1;
   let lastRenderedPhase: GameState['phase'] | null = null;
+  let rewardedMatchTick = -1;
+
+  const syncGarageUI = () => {
+    const lvl = getGarageLevel(garage.xp);
+    garagePill.textContent = `GARAGE · LVL ${lvl} · ${garage.scrap}⚙`;
+    garageSummary.textContent = `Level ${lvl} (${garage.xp} XP) · ${garage.scrap} Scrap · ${garage.wins} Wins · ${garage.kills} Wrecks`;
+
+    const renderGroup = <T extends string>(
+      container: HTMLElement,
+      items: { id: T; label: string; cost: number }[],
+      unlocked: T[],
+      equippedId: T,
+      onPick: (id: T) => void
+    ) => {
+      container.innerHTML = '';
+      for (const item of items) {
+        const isUnlocked = unlocked.includes(item.id);
+        const isEquipped = equippedId === item.id;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `cosmetic-btn${isEquipped ? ' is-equipped' : ''}${!isUnlocked ? ' is-locked' : ''}`;
+        btn.innerHTML = `<span>${item.label}</span><span class="cosmetic-cost">${isEquipped ? '✓' : isUnlocked ? 'USE' : `${item.cost}⚙`}</span>`;
+        btn.addEventListener('click', () => {
+          sound.unlock();
+          if (!isUnlocked) {
+            if (garage.scrap < item.cost) {
+              garageSummary.textContent = `Need ${item.cost} Scrap (you have ${garage.scrap}). Play matches to earn more!`;
+              return;
+            }
+            garage.scrap -= item.cost;
+            unlocked.push(item.id);
+          }
+          onPick(item.id);
+          saveGarageProfile(garage);
+          syncGarageUI();
+          if (net.latestState?.phase === 'lobby') {
+            net.send({ type: 'update_player', cosmetics: garage.equipped });
+          }
+        });
+        container.appendChild(btn);
+      }
+    };
+
+    renderGroup(garageLiveries, LIVERY_ITEMS, garage.unlockedLiveries, garage.equipped.livery, (id) => {
+      garage.equipped.livery = id;
+    });
+    renderGroup(garageRoofs, ROOF_MOD_ITEMS, garage.unlockedRoofMods, garage.equipped.roofMod, (id) => {
+      garage.equipped.roofMod = id;
+    });
+    renderGroup(garageFlames, FLAME_ITEMS, garage.unlockedFlames, garage.equipped.flameColor, (id) => {
+      garage.equipped.flameColor = id;
+    });
+    renderGroup(garageHorns, HORN_ITEMS, garage.unlockedHorns, garage.equipped.horn, (id) => {
+      garage.equipped.horn = id;
+      sound.playHorn(id);
+    });
+  };
+  syncGarageUI();
+
+  byId('btn-open-garage').addEventListener('click', () => {
+    sound.unlock();
+    syncGarageUI();
+    garageDialog.showModal();
+  });
+  byId('btn-lobby-garage').addEventListener('click', () => {
+    sound.unlock();
+    syncGarageUI();
+    garageDialog.showModal();
+  });
+  byId('btn-test-horn').addEventListener('click', () => {
+    sound.unlock();
+    sound.playHorn(garage.equipped.horn);
+  });
+
+  const syncModeUI = () => {
+    const meta = GAME_MODES[selectedMode];
+    homeModeTagline.textContent = `${meta.label} · ${meta.tagline}`;
+    for (const btn of homeModePicker.querySelectorAll<HTMLButtonElement>('[data-home-mode]')) {
+      btn.classList.toggle('is-active', btn.dataset.homeMode === selectedMode);
+    }
+  };
+  for (const btn of homeModePicker.querySelectorAll<HTMLButtonElement>('[data-home-mode]')) {
+    btn.addEventListener('click', () => {
+      selectedMode = btn.dataset.homeMode as GameModeId;
+      syncModeUI();
+    });
+  }
+  syncModeUI();
 
   const syncClassUI = () => {
     const spec = CAR_CLASSES[selectedClass];
@@ -294,6 +419,7 @@ function bootstrap(): void {
     tiltBrakeZone: tiltBrakeBtn,
     fireBtn: touchFireBtn,
     boostBtn: touchBoostBtn,
+    hornBtn: touchHornBtn,
     onGesture: () => sound.unlock(),
   });
 
@@ -428,6 +554,7 @@ function bootstrap(): void {
           name: getDriverName(),
           color: selectedColor,
           carClass: selectedClass,
+          cosmetics: garage.equipped,
         });
       }
     }, 250);
@@ -454,13 +581,14 @@ function bootstrap(): void {
       const li = document.createElement('li');
       li.className = 'room-item';
       const info = document.createElement('div');
-      const trackName = r.trackId === 'crossroads_brawl' ? 'Death Crossroads' : 'Turbo Circuit';
-      const phaseLabel = r.phase === 'lobby' ? 'Waiting in Lobby' : r.phase === 'racing' ? 'Racing' : r.phase;
-      info.innerHTML = `<strong>LOBBY ${r.code}</strong> · ${r.hostName}<br><small style="color:var(--muted)">${trackName} · ${r.humanCount} player${r.humanCount === 1 ? '' : 's'} (${r.totalCars}/${r.maxPlayers} grid) · ${phaseLabel}</small>`;
+      const trackName = TRACKS[r.trackId]?.name ?? 'Iron Crossing';
+      const modeName = GAME_MODES[r.mode]?.shortLabel ?? 'RACE';
+      const phaseLabel = r.phase === 'lobby' ? 'Waiting in Lobby' : r.phase === 'racing' ? 'Live' : r.phase;
+      info.innerHTML = `<strong>LOBBY ${r.code}</strong> · ${r.hostName}<br><small style="color:var(--muted)">${modeName} · ${trackName} · ${r.humanCount} player${r.humanCount === 1 ? '' : 's'} (${r.totalCars}/${r.maxPlayers}) · ${phaseLabel}</small>`;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn--accent btn--sm';
-      btn.textContent = r.phase === 'lobby' ? 'Join Lobby' : 'Join Race';
+      btn.textContent = r.phase === 'lobby' ? 'Join Lobby' : 'Join Match';
       btn.addEventListener('click', () => {
         sound.unlock();
         net.send({
@@ -469,6 +597,7 @@ function bootstrap(): void {
           name: getDriverName(),
           color: selectedColor,
           carClass: selectedClass,
+          cosmetics: garage.equipped,
         });
       });
       li.append(info, btn);
@@ -544,9 +673,16 @@ function bootstrap(): void {
         b.classList.toggle('is-active', b.dataset.lobbyClass === activeClass);
       }
 
+      for (const b of modeSelector.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+        b.classList.toggle('is-active', b.dataset.mode === state.config.mode);
+      }
       for (const b of trackSelector.querySelectorAll<HTMLButtonElement>('[data-track]')) {
         b.classList.toggle('is-active', b.dataset.track === state.config.trackId);
       }
+      for (const b of weatherSelector.querySelectorAll<HTMLButtonElement>('[data-weather]')) {
+        b.classList.toggle('is-active', b.dataset.weather === state.config.weather);
+      }
+      lapsGroup.hidden = state.config.mode !== 'race';
       const targetLaps = state.config.laps ?? DEFAULT_LAPS;
       for (const b of lapsSelector.querySelectorAll<HTMLButtonElement>('[data-laps]')) {
         b.classList.toggle('is-active', Number(b.dataset.laps) === targetLaps);
@@ -559,7 +695,7 @@ function bootstrap(): void {
       for (const c of state.cars) {
         const li = document.createElement('li');
         li.className = 'roster-item';
-        const classShort = c.carClass === 'heavy' ? 'ARMORED' : c.carClass === 'light' ? 'LIGHT' : 'RALLY';
+        const classShort = CAR_CLASSES[c.carClass]?.label.toUpperCase() ?? 'RALLY';
         const roleTag = c.isBot ? `BOT · ${classShort}` : c.id === state.hostId ? `HOST · ${classShort}` : classShort;
         const readyHtml = c.isBot
           ? ''
@@ -573,14 +709,50 @@ function bootstrap(): void {
       const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
       const winner = sorted[0];
       const targetLaps = state.config.laps ?? DEFAULT_LAPS;
-      winnerHeading.textContent = winner ? `${winner.name} WINS (${winner.score} PTS)` : 'MATCH OVER';
+      const modeMeta = GAME_MODES[state.config.mode];
+      resultsEyebrow.textContent = `${modeMeta.label.toUpperCase()} FINISHED`;
+
+      if (state.config.mode === 'boss_raid') {
+        winnerHeading.textContent = state.coopVictory
+          ? 'CO-OP VICTORY! WAR RIG DESTROYED'
+          : 'DEFEAT · WAR RIG ESCAPED';
+      } else {
+        winnerHeading.textContent = winner ? `${winner.name} WINS (${winner.score} PTS)` : 'MATCH OVER';
+      }
+
+      // Award persistent Garage XP & Scrap once per finished match!
+      if (rewardedMatchTick !== state.tick) {
+        rewardedMatchTick = state.tick;
+        const myCar = state.cars.find((c) => c.id === net.playerId);
+        const { xpEarned, scrapEarned } = recordMatchReward(garage, state, myCar);
+        if (xpEarned > 0) {
+          resultsXpBanner.hidden = false;
+          resultsXpBanner.textContent = `+${xpEarned} XP · +${scrapEarned} SCRAP earned! (Level ${getGarageLevel(garage.xp)})`;
+          syncGarageUI();
+        }
+      }
+
+      // Roast Podium Superlative Awards!
+      awardsGrid.innerHTML = '';
+      for (const aw of state.awards ?? []) {
+        const card = document.createElement('div');
+        card.className = 'award-card';
+        card.innerHTML = `<span class="award-title">${aw.icon} ${aw.title}</span><span class="award-winner" style="color:${aw.winnerColor}">${aw.winnerName}</span><span class="award-detail">${aw.detail}</span>`;
+        awardsGrid.appendChild(card);
+      }
+
       btnRematch.hidden = false;
       resultsList.innerHTML = '';
       sorted.forEach((c, idx) => {
         const li = document.createElement('li');
         li.className = 'result-row';
-        const completedLaps = Math.min(targetLaps, Math.max(0, c.lap - 1));
-        li.innerHTML = `<span>#${idx + 1} <span class="car-dot" style="background:${c.color}"></span><strong>${c.name}</strong></span><span><strong>${c.score} pts</strong> · ${c.kills} wrecks · ${completedLaps}/${targetLaps}L</span>`;
+        const extra =
+          state.config.mode === 'race'
+            ? `${Math.min(targetLaps, Math.max(0, c.lap - 1))}/${targetLaps}L`
+            : state.config.mode === 'boss_raid'
+              ? `${Math.round(c.stats.bossDamage)} boss dmg`
+              : `${c.kills} KO`;
+        li.innerHTML = `<span>#${idx + 1} <span class="car-dot" style="background:${c.color}"></span><strong>${c.name}</strong></span><span><strong>${c.score} pts</strong> · ${c.kills} wrecks · ${extra}</span>`;
         resultsList.appendChild(li);
       });
     }
@@ -618,7 +790,7 @@ function bootstrap(): void {
       ) {
         continue;
       }
-      sound.playEvent(ev.type, distRatio);
+      sound.playEvent(ev.type, distRatio, ev.label, ev.value);
     }
 
     if (state.phase === 'countdown') {
@@ -653,28 +825,82 @@ function bootstrap(): void {
     hudRank.textContent = `${rank}/${state.cars.length}`;
     hudScore.textContent = String(localCar.score);
     hudTimer.textContent = formatTimer(state.phaseTimer);
-    hudLap.textContent = `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`;
 
-    const hpPct = Math.max(0, Math.min(100, (localCar.hp / localCar.maxHp) * 100));
+    if (state.config.mode === 'race') {
+      hudLapLabel.textContent = 'LAP';
+      hudLap.textContent = `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`;
+    } else if (state.config.mode === 'boss_raid') {
+      hudLapLabel.textContent = 'BOSS';
+      hudLap.textContent = `PH ${state.boss?.phase ?? 1}`;
+    } else if (state.config.mode === 'sumo') {
+      hudLapLabel.textContent = 'RND';
+      hudLap.textContent = `${state.arenaRound}/4`;
+    } else if (state.config.mode === 'bomb_tag') {
+      hudLapLabel.textContent = 'BOMB';
+      hudLap.textContent = `${Math.ceil(state.bombTimer)}s`;
+    } else {
+      hudLapLabel.textContent = 'MODE';
+      hudLap.textContent = localCar.hasCrown ? '👑 YOU' : 'CROWN';
+    }
+
+    // Boss Raid top HP bar
+    if (state.config.mode === 'boss_raid' && state.boss?.alive) {
+      bossHudBar.hidden = false;
+      const pct = Math.max(0, Math.round((state.boss.hp / Math.max(1, state.boss.maxHp)) * 100));
+      bossHudTitle.textContent = `WAR RIG · PHASE ${state.boss.phase} · LAP ${state.boss.lapsDone + 1}/${state.boss.maxLaps}`;
+      bossHudHp.textContent = `${pct}%`;
+      bossHudFill.style.width = `${pct}%`;
+    } else {
+      bossHudBar.hidden = true;
+    }
+
+    hudHpLabel.textContent = state.config.mode === 'sumo' ? 'DMG %' : 'HULL';
+    const hpPct =
+      state.config.mode === 'sumo'
+        ? Math.min(100, (localCar.knockbackPct / 250) * 100)
+        : Math.max(0, Math.min(100, (localCar.hp / localCar.maxHp) * 100));
     hudHpFill.style.width = `${hpPct}%`;
-    hudHpFill.style.background = hpPct > 50 ? '#32d74b' : hpPct > 25 ? '#ffd60a' : '#ff3b30';
+    hudHpFill.style.background =
+      state.config.mode === 'sumo'
+        ? localCar.knockbackPct > 120
+          ? '#ff3b30'
+          : '#ffd60a'
+        : hpPct > 50
+          ? '#32d74b'
+          : hpPct > 25
+            ? '#ffd60a'
+            : '#ff3b30';
     hudNitroFill.style.width = `${Math.max(0, Math.min(100, localCar.nitro))}%`;
 
     const lockProgress = localCar.mgTargetId ? Math.min(1, localCar.mgLockTime / MG_LOCK_DELAY) : 0;
     hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
-    if (localCar.repairing) {
-      hudMgStatus.textContent = `REPAIRING ${Math.round(hpPct)}%`;
+    if (localCar.incomingMissileDist > 0) {
+      hudMgStatus.textContent = 'MISSILE! TAP NITRO -> FLARE!';
+      hudMgStatus.classList.add('is-locked');
+    } else if (localCar.repairing) {
+      hudMgStatus.textContent = localCar.inRepairBay
+        ? `PIT BAY REPAIR ${Math.round(hpPct)}%`
+        : `REPAIRING ${Math.round(hpPct)}%`;
+      hudMgStatus.classList.add('is-repairing');
+    } else if (localCar.slingshotTimer > 0) {
+      hudMgStatus.textContent = 'SLINGSHOT TURBO!';
       hudMgStatus.classList.add('is-repairing');
     } else if (lockProgress >= 1) {
       hudMgStatus.textContent = 'AUTO-MG FIRING!';
       hudMgStatus.classList.add('is-locked');
     } else if (lockProgress > 0) {
       hudMgStatus.textContent = `AIM LOCKING ${Math.round(lockProgress * 100)}%`;
-    } else if (hpPct < 58 && localCar.alive) {
+    } else if (state.suddenDeath) {
+      hudMgStatus.textContent = '1-HP SUDDEN DEATH!';
+      hudMgStatus.classList.add('is-locked');
+    } else if (state.overdriveActive) {
+      hudMgStatus.textContent = 'OVERDRIVE · 2X BOUNTY';
+      hudMgStatus.classList.add('is-damaged');
+    } else if (hpPct < 58 && localCar.alive && state.config.mode !== 'sumo') {
       hudMgStatus.textContent = 'DAMAGED · STOP TO REPAIR';
       hudMgStatus.classList.add('is-damaged');
     } else {
-      hudMgStatus.textContent = 'AUTO-MG READY';
+      hudMgStatus.textContent = state.weather === 'rain' ? 'RAIN · WATCH PUDDLES' : 'AUTO-MG READY';
     }
 
     const fl = weaponLabel(localCar.weapon, localCar.weaponAmmo);
@@ -692,17 +918,20 @@ function bootstrap(): void {
 
   // --- BUTTON HANDLERS ---
 
-  // Primary: Create a shared Race Lobby for friends on local Wi-Fi to join!
   byId('btn-create-lobby').addEventListener('click', () => {
     sound.unlock();
     showError('');
+    const defaultTrack = GAME_MODES[selectedMode].defaultTrack;
     if (net.serverAvailable) {
       net.send({
         type: 'create_room',
         name: getDriverName(),
         color: selectedColor,
         carClass: selectedClass,
-        trackId: 'amiga_circuit',
+        cosmetics: garage.equipped,
+        mode: selectedMode,
+        trackId: defaultTrack,
+        weather: 'dynamic',
         botCount: 4,
         laps: DEFAULT_LAPS,
         isPublic: true,
@@ -712,29 +941,47 @@ function bootstrap(): void {
         name: getDriverName(),
         color: selectedColor,
         carClass: selectedClass,
-        config: { trackId: 'amiga_circuit', botCount: 4, laps: DEFAULT_LAPS, isPublic: true },
+        cosmetics: garage.equipped,
+        config: {
+          trackId: defaultTrack,
+          mode: selectedMode,
+          weather: 'dynamic',
+          botCount: 4,
+          laps: DEFAULT_LAPS,
+          isPublic: true,
+        },
         startImmediately: false,
       });
     }
   });
 
-  // Instant Solo / Quick Race: jumps right into 3-2-1 countdown vs bots
+  // Instant Solo / Quick Play: jumps right into 3-2-1 countdown vs bots in the chosen mode!
   byId('btn-quick-play').addEventListener('click', () => {
     sound.unlock();
     showError('');
-    if (net.serverAvailable) {
+    const defaultTrack = GAME_MODES[selectedMode].defaultTrack;
+    if (net.serverAvailable && selectedMode === 'race') {
       net.send({
         type: 'join_quick',
         name: getDriverName(),
         color: selectedColor,
         carClass: selectedClass,
+        cosmetics: garage.equipped,
       });
     } else {
       net.startPhoneHost({
         name: getDriverName(),
         color: selectedColor,
         carClass: selectedClass,
-        config: { trackId: 'amiga_circuit', botCount: 5, laps: DEFAULT_LAPS, isPublic: true },
+        cosmetics: garage.equipped,
+        config: {
+          trackId: defaultTrack,
+          mode: selectedMode,
+          weather: 'dynamic',
+          botCount: 5,
+          laps: DEFAULT_LAPS,
+          isPublic: true,
+        },
         startImmediately: true,
       });
     }
@@ -761,6 +1008,7 @@ function bootstrap(): void {
       name: getDriverName(),
       color: selectedColor,
       carClass: selectedClass,
+      cosmetics: garage.equipped,
     });
   });
 
@@ -796,10 +1044,26 @@ function bootstrap(): void {
     openLanQrDialog(net.latestState?.roomCode);
   });
 
+  for (const b of modeSelector.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+    b.addEventListener('click', () => {
+      const mode = b.dataset.mode as GameModeId;
+      selectedMode = mode;
+      syncModeUI();
+      net.send({ type: 'update_config', mode });
+    });
+  }
+
   for (const b of trackSelector.querySelectorAll<HTMLButtonElement>('[data-track]')) {
     b.addEventListener('click', () => {
       const trackId = b.dataset.track as TrackId;
       net.send({ type: 'update_config', trackId });
+    });
+  }
+
+  for (const b of weatherSelector.querySelectorAll<HTMLButtonElement>('[data-weather]')) {
+    b.addEventListener('click', () => {
+      const weather = b.dataset.weather as WeatherSetting;
+      net.send({ type: 'update_config', weather });
     });
   }
 
@@ -864,6 +1128,11 @@ function bootstrap(): void {
   });
   byId('btn-pause-quit').addEventListener('click', leaveToMenu);
 
+  byId('btn-results-honk').addEventListener('click', () => {
+    sound.unlock();
+    sound.playHorn(garage.equipped.horn);
+  });
+
   btnRematch.addEventListener('click', () => {
     sound.unlock();
     renderer.clearEffects();
@@ -873,8 +1142,11 @@ function bootstrap(): void {
         name: getDriverName(),
         color: selectedColor,
         carClass: selectedClass,
+        cosmetics: garage.equipped,
         config: {
           trackId: net.latestState?.config.trackId ?? 'amiga_circuit',
+          mode: net.latestState?.config.mode ?? selectedMode,
+          weather: net.latestState?.config.weather ?? 'dynamic',
           botCount: net.latestState?.config.botCount ?? 5,
           laps: net.latestState?.config.laps ?? DEFAULT_LAPS,
           isPublic: true,
@@ -888,6 +1160,7 @@ function bootstrap(): void {
       name: getDriverName(),
       color: selectedColor,
       carClass: selectedClass,
+      cosmetics: garage.equipped,
     });
   });
 
@@ -1034,7 +1307,8 @@ function bootstrap(): void {
         inviteCode,
         getDriverName(),
         selectedColor,
-        selectedClass
+        selectedClass,
+        garage.equipped
       );
       p2pAnswerQr.innerHTML = renderQrSvg(currentAnswerCode);
       p2pGuestStep2.hidden = false;

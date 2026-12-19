@@ -1,6 +1,7 @@
 import type WebSocket from 'ws';
 import {
   DEFAULT_LAPS,
+  GameModeId,
   MATCH_DURATION_SEC,
   MAX_PLAYERS,
   RoomConfig,
@@ -8,6 +9,7 @@ import {
   ServerMessage,
   TICK_RATE,
   TrackId,
+  WeatherSetting,
 } from '@supcar/shared';
 import { GameRoom, PlayerConn } from './room.js';
 
@@ -72,6 +74,8 @@ export class RoomManager {
       const code = this.generateCode();
       const config: RoomConfig = {
         trackId: 'amiga_circuit',
+        mode: 'race',
+        weather: 'dynamic',
         botCount: MAX_PLAYERS - 1,
         laps: DEFAULT_LAPS,
         isPublic: true,
@@ -97,13 +101,25 @@ export class RoomManager {
 
   createRoom(
     conn: PlayerConn,
-    opts: { trackId?: TrackId; botCount?: number; laps?: number; isPublic?: boolean }
+    opts: {
+      trackId?: TrackId;
+      mode?: GameModeId;
+      weather?: WeatherSetting;
+      botCount?: number;
+      laps?: number;
+      isPublic?: boolean;
+    }
   ): GameRoom {
     this.leaveCurrentRoom(conn.id);
 
     const code = this.generateCode();
+    const mode = opts.mode ?? 'race';
+    const defaultTrack: TrackId =
+      mode === 'sumo' || mode === 'bomb_tag' || mode === 'crown' ? 'thunderdome_arena' : 'amiga_circuit';
     const config: RoomConfig = {
-      trackId: opts.trackId ?? 'amiga_circuit',
+      trackId: opts.trackId ?? defaultTrack,
+      mode,
+      weather: opts.weather ?? 'dynamic',
       botCount: typeof opts.botCount === 'number' ? opts.botCount : 4,
       laps: typeof opts.laps === 'number' ? opts.laps : DEFAULT_LAPS,
       isPublic: opts.isPublic ?? true,

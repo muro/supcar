@@ -1,15 +1,18 @@
 import {
   BOT_NAMES,
+  CAR_CLASSES,
   CAR_PALETTE,
   CarClassId,
   CarState,
   clamp,
   ClientMessage,
   computeBotInput,
+  CosmeticLoadout,
   createCarState,
   createInitialGameState,
   createSimContext,
   DT,
+  GAME_MODES,
   GameEvent,
   GameState,
   MAX_PLAYERS,
@@ -17,6 +20,7 @@ import {
   resetCarsForMatch,
   returnStateToLobby,
   RoomConfig,
+  sanitizeCosmetics,
   ServerMessage,
   SimContext,
   SPAWN_SHIELD_TIME,
@@ -25,7 +29,7 @@ import {
   TRACKS,
 } from '@supcar/shared';
 
-const P2P_BOT_CLASSES: CarClassId[] = ['balanced', 'heavy', 'light', 'balanced', 'heavy'];
+const P2P_BOT_CLASSES: CarClassId[] = ['bike', 'chariot', 'heavy', 'light', 'balanced'];
 
 export interface CompactSignalPayload {
   t: 'o' | 'a';
@@ -197,6 +201,7 @@ export class PhoneHostEngine {
     hostName: string;
     hostColor: string;
     hostClass?: CarClassId;
+    hostCosmetics?: Partial<CosmeticLoadout>;
     config: RoomConfig;
     onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
     onPeerCountChange?: (count: number) => void;
@@ -213,6 +218,7 @@ export class PhoneHostEngine {
         name: opts.hostName.trim().slice(0, 14).toUpperCase() || 'HOST',
         color: opts.hostColor,
         carClass: opts.hostClass ?? 'balanced',
+        cosmetics: opts.hostCosmetics,
         isBot: false,
         slotIndex: 0,
         track,
@@ -256,8 +262,20 @@ export class PhoneHostEngine {
 
   updateConfig(partial: Partial<RoomConfig>): void {
     if (this.state.phase !== 'lobby' && this.state.phase !== 'finished') return;
+    if (partial.mode && GAME_MODES[partial.mode]) {
+      this.state.config.mode = partial.mode;
+      if (!partial.trackId && (partial.mode === 'sumo' || partial.mode === 'bomb_tag' || partial.mode === 'crown')) {
+        this.state.config.trackId = 'thunderdome_arena';
+      } else if (!partial.trackId && partial.mode === 'race' && this.state.config.trackId === 'thunderdome_arena') {
+        this.state.config.trackId = 'amiga_circuit';
+      }
+    }
     if (partial.trackId && TRACKS[partial.trackId]) {
       this.state.config.trackId = partial.trackId;
+    }
+    if (partial.weather === 'clear' || partial.weather === 'rain' || partial.weather === 'dynamic') {
+      this.state.config.weather = partial.weather;
+      this.state.weather = partial.weather === 'rain' ? 'rain' : 'clear';
     }
     if (typeof partial.botCount === 'number') {
       this.state.config.botCount = clamp(Math.round(partial.botCount), 0, MAX_PLAYERS - 1);
@@ -292,7 +310,7 @@ export class PhoneHostEngine {
 
   updatePlayer(
     playerId: string,
-    partial: { name?: string; color?: string; carClass?: CarClassId }
+    partial: { name?: string; color?: string; carClass?: CarClassId; cosmetics?: Partial<CosmeticLoadout> }
   ): void {
     if (this.state.phase !== 'lobby') return;
     const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
@@ -304,11 +322,13 @@ export class PhoneHostEngine {
     if (partial.color && /^#[0-9a-f]{6}$/i.test(partial.color)) {
       car.color = partial.color;
     }
-    if (partial.carClass && (partial.carClass === 'light' || partial.carClass === 'balanced' || partial.carClass === 'heavy')) {
+    if (partial.carClass && CAR_CLASSES[partial.carClass]) {
       car.carClass = partial.carClass;
-      const maxHpMap: Record<CarClassId, number> = { light: 85, balanced: 100, heavy: 145 };
-      car.maxHp = maxHpMap[partial.carClass];
+      car.maxHp = CAR_CLASSES[partial.carClass].maxHp;
       car.hp = car.maxHp;
+    }
+    if (partial.cosmetics) {
+      car.cosmetics = sanitizeCosmetics({ ...car.cosmetics, ...partial.cosmetics });
     }
     this.broadcastSnapshot();
   }
@@ -385,7 +405,7 @@ export class PhoneHostEngine {
 
   private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
     if (msg.type === 'join_room' || msg.type === 'join_quick') {
-      this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass);
+      this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass, msg.cosmetics);
       this.sendToPeer(slot, {
         type: 'room_joined',
         roomCode: 'WIFI',
@@ -400,6 +420,7 @@ export class PhoneHostEngine {
         throttle: clamp(msg.input.throttle, -1, 1),
         fire: Boolean(msg.input.fire),
         boost: Boolean(msg.input.boost),
+        horn: Boolean(msg.input.horn),
       });
     } else if (msg.type === 'toggle_ready') {
       this.toggleReady(slot.peerId);
@@ -408,6 +429,7 @@ export class PhoneHostEngine {
         name: msg.name,
         color: msg.color,
         carClass: msg.carClass,
+        cosmetics: msg.cosmetics,
       });
     } else if (msg.type === 'return_to_lobby') {
       this.returnToLobby();
@@ -418,7 +440,13 @@ export class PhoneHostEngine {
     }
   }
 
-  private addPeerCar(peerId: string, name: string, color: string, carClass?: CarClassId): void {
+  private addPeerCar(
+    peerId: string,
+    name: string,
+    color: string,
+    carClass?: CarClassId,
+    cosmetics?: Partial<CosmeticLoadout>
+  ): void {
     const existing = this.state.cars.find((c) => c.id === peerId);
     if (existing) return;
 
@@ -436,6 +464,7 @@ export class PhoneHostEngine {
       name: name.trim().slice(0, 14).toUpperCase() || 'PHONE',
       color: this.pickUniqueColor(color),
       carClass: carClass ?? 'balanced',
+      cosmetics,
       isBot: false,
       slotIndex: this.state.cars.length,
       track,

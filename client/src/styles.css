@@ -168,6 +168,17 @@ li {
   color: #7ee8fa;
 }
 
+.status-pill--gold {
+  background: rgba(255, 214, 10, 0.16);
+  border-color: rgba(255, 214, 10, 0.5);
+  color: #ffd60a;
+  cursor: pointer;
+}
+
+.status-pill--gold:hover {
+  background: rgba(255, 214, 10, 0.28);
+}
+
 .lobby-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -430,6 +441,15 @@ li {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.segmented--5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.segmented--5 .seg-btn {
+  padding: 0.45rem 0.25rem;
+  font-size: 0.78rem;
+}
+
 .seg-btn {
   border: none;
   border-radius: 8px;
@@ -687,11 +707,15 @@ li {
   .hud-bottom-meters {
     left: auto;
     right: max(0.75rem, env(safe-area-inset-right, 0px));
-    top: max(8.35rem, calc(env(safe-area-inset-top, 0px) + 7.9rem));
+    top: max(9.8rem, calc(env(safe-area-inset-top, 0px) + 9.4rem));
     bottom: auto;
     transform: none;
     inline-size: 8.6rem;
     padding: 0.34rem 0.48rem;
+  }
+
+  .kill-feed li:nth-child(n + 3) {
+    display: none;
   }
 }
 
@@ -1077,6 +1101,124 @@ dialog::backdrop {
   background: rgba(255, 255, 255, 0.05);
   font-size: 0.8rem;
   color: var(--muted);
+}
+
+.horn-pill {
+  border-color: rgba(255, 214, 10, 0.55);
+  color: #ffd60a;
+  padding: 0.3rem 0.72rem;
+}
+
+.boss-hud-bar {
+  inline-size: min(20rem, 62dvw);
+  background: rgba(13, 17, 23, 0.86);
+  border: 1px solid rgba(255, 59, 48, 0.5);
+  border-radius: 10px;
+  padding: 0.32rem 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.boss-hud-bar[hidden] {
+  display: none;
+}
+
+.boss-hud-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: #ffd60a;
+}
+
+.meter-fill--boss {
+  background: linear-gradient(90deg, #ff3b30, #ff9f0a);
+}
+
+.xp-banner {
+  margin: 0;
+  padding: 0.48rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(50, 215, 75, 0.16);
+  border: 1px solid rgba(50, 215, 75, 0.45);
+  color: #86efac;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.xp-banner[hidden] {
+  display: none;
+}
+
+.awards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.2rem, 1fr));
+  gap: 0.45rem;
+}
+
+.award-card {
+  background: rgba(255, 214, 10, 0.08);
+  border: 1px solid rgba(255, 214, 10, 0.28);
+  border-radius: 10px;
+  padding: 0.48rem 0.58rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.award-title {
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffd60a;
+}
+
+.award-winner {
+  font-size: 0.86rem;
+  font-weight: 800;
+}
+
+.award-detail {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.cosmetic-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.cosmetic-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.48rem 0.62rem;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cosmetic-btn.is-equipped {
+  border-color: var(--ok);
+  background: rgba(50, 215, 75, 0.16);
+}
+
+.cosmetic-btn.is-locked {
+  opacity: 0.82;
+  border-style: dashed;
+}
+
+.cosmetic-cost {
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--nitro);
 }
 
 .controls-legend p {

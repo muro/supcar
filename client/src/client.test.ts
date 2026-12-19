@@ -10,7 +10,7 @@ describe('SUPCAR client systems', () => {
     const state = createInitialGameState(
       'CAM',
       'p1',
-      { trackId: 'amiga_circuit', botCount: 0, isPublic: true },
+      { trackId: 'amiga_circuit', mode: 'race', weather: 'clear', botCount: 0, isPublic: true },
       ctx
     );
     state.phase = 'racing';

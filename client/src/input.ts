@@ -30,6 +30,7 @@ export class InputController {
   private touchBrake = false;
   private touchFire = false;
   private touchBoost = false;
+  private touchHorn = false;
 
   // Tilt / accelerometer state
   private steerMode: SteerMode = 'direct';
@@ -99,6 +100,7 @@ export class InputController {
         this.touchBrake = false;
         this.touchFire = false;
         this.touchBoost = false;
+        this.touchHorn = false;
         this.digitalSteerSmoothed = 0;
         this.resetStick();
       });
@@ -154,6 +156,7 @@ export class InputController {
     tiltBrakeZone: HTMLElement;
     fireBtn: HTMLElement;
     boostBtn: HTMLElement;
+    hornBtn?: HTMLElement;
     onGesture?: () => void;
   }): void {
     const {
@@ -165,6 +168,7 @@ export class InputController {
       tiltBrakeZone,
       fireBtn,
       boostBtn,
+      hornBtn,
       onGesture,
     } = els;
     const maxRadius = 46;
@@ -247,6 +251,11 @@ export class InputController {
     bindHoldBtn(boostBtn, (v) => {
       this.touchBoost = v;
     });
+    if (hornBtn) {
+      bindHoldBtn(hornBtn, (v) => {
+        this.touchHorn = v;
+      });
+    }
   }
 
   async setSteerMode(mode: SteerMode): Promise<{ ok: boolean; message?: string }> {
@@ -299,6 +308,7 @@ export class InputController {
     let throttle = 0;
     let fire = false;
     let boost = false;
+    let horn = false;
 
     // 1. Keyboard + Dedicated Left/Right Touch Buttons (with smooth steering ramp!)
     const keyLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
@@ -307,6 +317,7 @@ export class InputController {
     const keyBrake = this.keys.has('KeyS') || this.keys.has('ArrowDown');
     const keyFire = this.keys.has('Space') || this.mouseFire;
     const keyBoost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const keyHorn = this.keys.has('KeyH');
 
     const usingKeyboard = keyLeft || keyRight || keyGas || keyBrake || keyFire || keyBoost;
 
@@ -336,6 +347,7 @@ export class InputController {
     if (keyBrake) throttle -= 1;
     if (keyFire) fire = true;
     if (keyBoost) boost = true;
+    if (keyHorn) horn = true;
 
     // 2. Game Controller (Web Gamepad API)
     const gp = this.findActiveGamepad();
@@ -377,14 +389,16 @@ export class InputController {
       const gpThrottle = rt > 0.08 ? rt : lt > 0.08 ? -lt : 0;
       const gpFire = btnA || btnX || btnRB;
       const gpBoost = btnB || btnY || btnLB;
+      const gpHorn = (gp.buttons[12]?.pressed ?? false) || (gp.buttons[10]?.pressed ?? false);
 
-      if (Math.abs(gpSteer) > 0.05 || Math.abs(gpThrottle) > 0.05 || gpFire || gpBoost) {
+      if (Math.abs(gpSteer) > 0.05 || Math.abs(gpThrottle) > 0.05 || gpFire || gpBoost || gpHorn) {
         usingGamepad = true;
       }
       if (Math.abs(gpSteer) > Math.abs(steer)) steer = gpSteer;
       if (Math.abs(gpThrottle) > 0.05) throttle = gpThrottle;
       if (gpFire) fire = true;
       if (gpBoost) boost = true;
+      if (gpHorn) horn = true;
     }
 
     // 3. Phone Steering Modes (Direct Stick / Left-Right Buttons / Tilt)
@@ -423,6 +437,7 @@ export class InputController {
 
     if (this.touchFire) fire = true;
     if (this.touchBoost) boost = true;
+    if (this.touchHorn) horn = true;
 
     return {
       seq: ++this.seq,
@@ -430,6 +445,7 @@ export class InputController {
       throttle: clamp(throttle, -1, 1),
       fire,
       boost,
+      horn,
     };
   }
 

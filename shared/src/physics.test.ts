@@ -8,6 +8,9 @@ import {
   createInitialGameState,
   createSimContext,
   DT,
+  evaluateDrawbridge,
+  evaluateTrainCrossing,
+  GameModeId,
   MATCH_DURATION_SEC,
   MG_LOCK_DELAY,
   ORBIT_COUNT,
@@ -19,15 +22,19 @@ import {
   REPAIR_AMOUNT,
   resetCarsForMatch,
   stepSimulation,
+  TrackId,
   TRACKS,
 } from './index.js';
 
-function makeRaceState(trackId: 'amiga_circuit' | 'crossroads_brawl' = 'amiga_circuit') {
+function makeRaceState(
+  trackId: TrackId = 'amiga_circuit',
+  mode: GameModeId = 'race'
+) {
   const ctx = createSimContext(42);
   const state = createInitialGameState(
     'TEST',
     'p1',
-    { trackId, botCount: 0, isPublic: true },
+    { trackId, mode, weather: 'clear', botCount: 0, isPublic: true },
     ctx
   );
   state.phase = 'racing';
@@ -382,11 +389,268 @@ describe('SUPCAR shared simulation', () => {
     // Does NOT cut off early at 500 pts!
     expect(state.phase).toBe('racing');
 
-    // Completing 5 laps finishes the race and awards checkered flag bonus
+    // Completing 5 laps finishes the race and awards checkered flag bonus + Roast Podium awards
     p1.lap = 6;
     const scoreBefore = p1.score;
     stepSimulation(state, new Map(), ctx, DT);
     expect(state.phase).toBe('finished');
     expect(p1.score).toBeGreaterThan(scoreBefore);
+    expect(state.awards.length).toBeGreaterThan(0);
+  });
+
+  it('builds valid centripetal splines, optimal racing lines, and deterministic train & drawbridge hazards across all 4 tracks', () => {
+    for (const trackId of [
+      'amiga_circuit',
+      'drawbridge_gorge',
+      'crossroads_brawl',
+      'thunderdome_arena',
+    ] as const) {
+      const track = TRACKS[trackId];
+      expect(track.samples.length).toBeGreaterThan(40);
+      for (const s of track.samples) {
+        expect(Number.isFinite(s.racingX)).toBe(true);
+        expect(Number.isFinite(s.curvature)).toBe(true);
+        expect(s.targetSpeed).toBeGreaterThanOrEqual(140);
+      }
+    }
+
+    const tc = TRACKS.amiga_circuit.trainCrossing!;
+    expect(evaluateTrainCrossing(tc, 1.0).phase).toBe('warning');
+    expect(evaluateTrainCrossing(tc, tc.warningSec + 1.0).active).toBe(true);
+
+    const db = TRACKS.drawbridge_gorge.drawbridge!;
+    expect(evaluateDrawbridge(db, 1.0).phase).toBe('warning');
+    expect(evaluateDrawbridge(db, db.warningSec + 0.5).deckRampActive).toBe(true);
+    expect(evaluateDrawbridge(db, db.warningSec + 2.0).gapDeadly).toBe(true);
+  });
+
+  it('supports Slasher Bike melee cleave, Ben-Hur Chariot wheel scythes, elemental combos, caltrops, ripsaw & flare dodge', () => {
+    const { state, ctx, p1, p2 } = makeRaceState();
+
+    // Bike automatic side cleave
+    p1.carClass = 'bike';
+    p1.x = 1200;
+    p1.y = 400;
+    p1.angle = 0;
+    p2.x = 1200;
+    p2.y = 442; // right beside bike
+    p2.angle = 0;
+    const hpBeforeCleave = p2.hp;
+    stepSimulation(state, new Map(), ctx, DT);
+    expect(p2.hp).toBeLessThan(hpBeforeCleave);
+    expect(p1.meleeSwingTimer).toBeGreaterThan(0);
+
+    // Chariot Ben-Hur wheel scythes strip enemy orbit missiles on side contact
+    p1.carClass = 'chariot';
+    p2.orbitMissiles = [{ id: 1, angleOffset: 0, ttl: 5 }];
+    p1.x = 1200;
+    p1.y = 400;
+    p1.vx = 0;
+    p1.vy = 180;
+    p2.x = 1200;
+    p2.y = 432;
+    p2.vx = 0;
+    p2.vy = 0;
+    stepSimulation(state, new Map(), ctx, DT);
+    expect(p2.orbitMissiles.length).toBe(0);
+
+    // Elemental combos: Oil Slick + Fire/Explosion -> Fire, Water + EMP -> Electrified Water
+    p1.x = 1400;
+    p1.y = 400;
+    p1.angle = 0;
+    p1.weapon = 'oil_slick';
+    p1.weaponAmmo = 1;
+    const fireMap = new Map<string, PlayerInput>([
+      ['p1', { seq: 1, steer: 0, throttle: 0, fire: true, boost: false }],
+    ]);
+    stepSimulation(state, fireMap, ctx, DT);
+    expect(state.surfaceZones.some((z) => z.kind === 'oil')).toBe(true);
+
+    // Fire bullet over the oil slick -> ignites into Fire!
+    const oilZone = state.surfaceZones.find((z) => z.kind === 'oil')!;
+    state.bullets.push({
+      id: 888,
+      ownerId: 'p1',
+      x: oilZone.x,
+      y: oilZone.y,
+      vx: 100,
+      vy: 0,
+      ttl: 0.4,
+    });
+    state.tick = 2; // next tick % 3 === 0 triggers bullet ignition check
+    fireMap.get('p1')!.fire = false;
+    stepSimulation(state, fireMap, ctx, DT);
+    expect(state.surfaceZones.some((z) => z.kind === 'fire')).toBe(true);
+
+    // Water + EMP Nova -> Electrified Water!
+    state.surfaceZones.push({
+      id: 700,
+      kind: 'water',
+      x: p1.x + 60,
+      y: p1.y,
+      radius: 60,
+      ttl: 10,
+      maxTtl: 10,
+      ownerId: null,
+    });
+    p1.weapon = 'emp_pulse';
+    p1.weaponAmmo = 1;
+    p1.fireHeld = false;
+    fireMap.get('p1')!.fire = true;
+    stepSimulation(state, fireMap, ctx, DT);
+    expect(state.surfaceZones.some((z) => z.kind === 'electrified_water')).toBe(true);
+
+    // Flare Dodge on Boost snaps incoming missile off course!
+    p1.nitro = 80;
+    p1.boostHeld = false;
+    state.missiles.push({
+      id: 909,
+      ownerId: 'p2',
+      x: p1.x + 120,
+      y: p1.y,
+      vx: -500,
+      vy: 0,
+      angle: Math.PI,
+      splineDist: p1.splineDist,
+      targetId: 'p1',
+      ttl: 4,
+    });
+    fireMap.set('p1', { seq: 2, steer: 0, throttle: 0, fire: false, boost: true });
+    stepSimulation(state, fireMap, ctx, DT);
+    expect(p1.stats.flareDodges).toBe(1);
+    expect(state.missiles[0].flared).toBe(true);
+  });
+
+  it('runs Co-op War Rig Boss Raid, Voltage Ring Sumo, Hot-Fuse Bomb Tag, and Vault Crown Heist cleanly', () => {
+    // 1. Co-op Boss Raid: friendly fire disabled & destroying boss triggers coopVictory
+    const raid = makeRaceState('amiga_circuit', 'boss_raid');
+    resetCarsForMatch(raid.state, raid.ctx);
+    raid.state.phase = 'racing';
+    raid.state.phaseTimer = 120;
+    expect(raid.state.boss?.alive).toBe(true);
+    raid.p1.shieldTimer = 0;
+    raid.p2.shieldTimer = 0;
+    // Friendly bullet should NOT hurt teammate
+    raid.state.bullets.push({
+      id: 500,
+      ownerId: 'p1',
+      x: raid.p2.x,
+      y: raid.p2.y,
+      vx: 100,
+      vy: 0,
+      ttl: 0.4,
+    });
+    const hpTeammate = raid.p2.hp;
+    stepSimulation(raid.state, new Map(), raid.ctx, DT);
+    expect(raid.p2.hp).toBe(hpTeammate);
+
+    // Destroying boss ends match with coopVictory = true
+    raid.state.boss!.hp = 2;
+    raid.state.bullets.push({
+      id: 501,
+      ownerId: 'p1',
+      x: raid.state.boss!.x,
+      y: raid.state.boss!.y,
+      vx: 100,
+      vy: 0,
+      ttl: 0.4,
+    });
+    stepSimulation(raid.state, new Map(), raid.ctx, DT);
+    expect(raid.state.phase).toBe('finished');
+    expect(raid.state.coopVictory).toBe(true);
+
+    // 2. Voltage Ring Sumo: ring shrinks and knocking a rival outside eliminates them
+    const sumo = makeRaceState('thunderdome_arena', 'sumo');
+    resetCarsForMatch(sumo.state, sumo.ctx);
+    sumo.state.phase = 'racing';
+    sumo.state.phaseTimer = 120;
+    const r0 = sumo.state.arenaRadius;
+    sumo.p2.x = 100; // far outside arena ring
+    sumo.p2.y = 100;
+    stepSimulation(sumo.state, new Map(), sumo.ctx, DT);
+    expect(sumo.state.arenaRadius).toBeLessThan(r0);
+    expect(sumo.p2.eliminated).toBe(true);
+
+    // 3. Hot-Fuse Bomb Tag: bumping transfers bomb to rival
+    const bomb = makeRaceState('thunderdome_arena', 'bomb_tag');
+    resetCarsForMatch(bomb.state, bomb.ctx);
+    bomb.state.phase = 'racing';
+    bomb.state.phaseTimer = 120;
+    bomb.p1.hasBomb = true;
+    bomb.p2.hasBomb = false;
+    bomb.p1.x = 1100;
+    bomb.p1.y = 1100;
+    bomb.p2.x = 1110;
+    bomb.p2.y = 1100;
+    stepSimulation(bomb.state, new Map(), bomb.ctx, DT);
+    expect(bomb.p2.hasBomb).toBe(true);
+    expect(bomb.p1.hasBomb).toBe(false);
+
+    // 4. Vault Crown Heist: driving over crown picks it up
+    const crown = makeRaceState('thunderdome_arena', 'crown');
+    resetCarsForMatch(crown.state, crown.ctx);
+    crown.state.phase = 'racing';
+    crown.state.phaseTimer = 120;
+    crown.p1.x = crown.state.crown!.x;
+    crown.p1.y = crown.state.crown!.y;
+    stepSimulation(crown.state, new Map(), crown.ctx, DT);
+    expect(crown.p1.hasCrown).toBe(true);
+    expect(crown.state.crown!.carrierId).toBe('p1');
+  });
+
+  it('stress-tests 60Hz full-pack bot matches across all 5 modes and 4 tracks without NaNs or stalls', () => {
+    const scenarios: { trackId: TrackId; mode: GameModeId }[] = [
+      { trackId: 'amiga_circuit', mode: 'race' },
+      { trackId: 'drawbridge_gorge', mode: 'race' },
+      { trackId: 'crossroads_brawl', mode: 'boss_raid' },
+      { trackId: 'thunderdome_arena', mode: 'sumo' },
+      { trackId: 'thunderdome_arena', mode: 'bomb_tag' },
+      { trackId: 'thunderdome_arena', mode: 'crown' },
+    ];
+    const classes = ['light', 'balanced', 'heavy', 'bike', 'chariot'] as const;
+
+    for (const sc of scenarios) {
+      const ctx = createSimContext(99);
+      const state = createInitialGameState(
+        'STRS',
+        'b0',
+        { trackId: sc.trackId, mode: sc.mode, weather: 'dynamic', botCount: 5, isPublic: true },
+        ctx
+      );
+      const track = TRACKS[sc.trackId];
+      for (let i = 0; i < 5; i++) {
+        state.cars.push(
+          createCarState({
+            id: `b${i}`,
+            name: `BOT${i}`,
+            color: '#ff3b30',
+            carClass: classes[i],
+            isBot: true,
+            slotIndex: i,
+            totalSlots: 5,
+            track,
+          })
+        );
+      }
+      resetCarsForMatch(state, ctx);
+      state.phase = 'racing';
+      state.phaseTimer = 120;
+      const inputs = new Map<string, PlayerInput>();
+      // Run 15 seconds (900 ticks at 60Hz)
+      for (let t = 0; t < 900; t++) {
+        if (state.phase !== 'racing') break;
+        for (const car of state.cars) {
+          inputs.set(car.id, computeBotInput(state, car, DT));
+        }
+        stepSimulation(state, inputs, ctx, DT);
+      }
+      for (const car of state.cars) {
+        expect(Number.isFinite(car.x)).toBe(true);
+        expect(Number.isFinite(car.y)).toBe(true);
+        expect(Number.isFinite(car.vx)).toBe(true);
+        expect(Number.isFinite(car.hp)).toBe(true);
+      }
+      expect(state.surfaceZones.length).toBeLessThanOrEqual(16);
+    }
   });
 });

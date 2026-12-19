@@ -1,15 +1,18 @@
 import type WebSocket from 'ws';
 import {
   BOT_NAMES,
+  CAR_CLASSES,
   CAR_PALETTE,
   CarClassId,
   CarState,
   clamp,
   computeBotInput,
+  CosmeticLoadout,
   createCarState,
   createInitialGameState,
   createSimContext,
   DT,
+  GAME_MODES,
   GameState,
   MAX_PLAYERS,
   PlayerInput,
@@ -17,6 +20,7 @@ import {
   returnStateToLobby,
   RoomConfig,
   RoomSummary,
+  sanitizeCosmetics,
   ServerMessage,
   SimContext,
   SPAWN_SHIELD_TIME,
@@ -29,10 +33,11 @@ export interface PlayerConn {
   name: string;
   color: string;
   carClass?: CarClassId;
+  cosmetics?: Partial<CosmeticLoadout>;
   ws: WebSocket;
 }
 
-const BOT_CLASSES: CarClassId[] = ['balanced', 'heavy', 'light', 'balanced', 'heavy'];
+const BOT_CLASSES: CarClassId[] = ['bike', 'chariot', 'heavy', 'light', 'balanced'];
 
 export class GameRoom {
   readonly code: string;
@@ -62,6 +67,7 @@ export class GameRoom {
     return {
       code: this.code,
       trackId: this.state.config.trackId,
+      mode: this.state.config.mode,
       phase: this.state.phase,
       humanCount: this.clients.size,
       totalCars: this.state.cars.length,
@@ -96,6 +102,7 @@ export class GameRoom {
       name: cleanName,
       color,
       carClass: conn.carClass ?? 'balanced',
+      cosmetics: conn.cosmetics,
       isBot: false,
       slotIndex: this.state.cars.length,
       track,
@@ -142,8 +149,21 @@ export class GameRoom {
     if (requesterId !== this.state.hostId) return false;
     if (this.state.phase !== 'lobby' && this.state.phase !== 'finished') return false;
 
+    if (partial.mode && GAME_MODES[partial.mode]) {
+      this.state.config.mode = partial.mode;
+      // Switch to default track for arena-only modes if host didn't explicitly pass a track
+      if (!partial.trackId && (partial.mode === 'sumo' || partial.mode === 'bomb_tag' || partial.mode === 'crown')) {
+        this.state.config.trackId = 'thunderdome_arena';
+      } else if (!partial.trackId && partial.mode === 'race' && this.state.config.trackId === 'thunderdome_arena') {
+        this.state.config.trackId = 'amiga_circuit';
+      }
+    }
     if (partial.trackId && TRACKS[partial.trackId]) {
       this.state.config.trackId = partial.trackId;
+    }
+    if (partial.weather === 'clear' || partial.weather === 'rain' || partial.weather === 'dynamic') {
+      this.state.config.weather = partial.weather;
+      this.state.weather = partial.weather === 'rain' ? 'rain' : 'clear';
     }
     if (typeof partial.botCount === 'number' && Number.isFinite(partial.botCount)) {
       this.state.config.botCount = clamp(Math.round(partial.botCount), 0, MAX_PLAYERS - 1);
@@ -182,7 +202,7 @@ export class GameRoom {
 
   updatePlayer(
     playerId: string,
-    partial: { name?: string; color?: string; carClass?: CarClassId }
+    partial: { name?: string; color?: string; carClass?: CarClassId; cosmetics?: Partial<CosmeticLoadout> }
   ): boolean {
     if (this.state.phase !== 'lobby') return false;
     const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
@@ -195,11 +215,13 @@ export class GameRoom {
     if (partial.color && /^#[0-9a-f]{6}$/i.test(partial.color)) {
       car.color = partial.color;
     }
-    if (partial.carClass && (partial.carClass === 'light' || partial.carClass === 'balanced' || partial.carClass === 'heavy')) {
+    if (partial.carClass && CAR_CLASSES[partial.carClass]) {
       car.carClass = partial.carClass;
-      const maxHpMap: Record<CarClassId, number> = { light: 85, balanced: 100, heavy: 145 };
-      car.maxHp = maxHpMap[partial.carClass];
+      car.maxHp = CAR_CLASSES[partial.carClass].maxHp;
       car.hp = car.maxHp;
+    }
+    if (partial.cosmetics) {
+      car.cosmetics = sanitizeCosmetics({ ...car.cosmetics, ...partial.cosmetics });
     }
     this.broadcastState();
     return true;
@@ -228,6 +250,7 @@ export class GameRoom {
       throttle: clamp(Number(input.throttle) || 0, -1, 1),
       fire: Boolean(input.fire),
       boost: Boolean(input.boost),
+      horn: Boolean(input.horn),
     });
   }
 
@@ -245,9 +268,12 @@ export class GameRoom {
 
     // Auto-rematch in public rooms after post-match timer expires
     if (this.state.phase === 'finished' && this.state.phaseTimer <= 0 && this.state.config.isPublic) {
-      // Alternate track on rematch for variety
-      this.state.config.trackId =
-        this.state.config.trackId === 'amiga_circuit' ? 'crossroads_brawl' : 'amiga_circuit';
+      // Rotate track on public rematch for variety
+      const raceTracks = ['amiga_circuit', 'drawbridge_gorge', 'crossroads_brawl'] as const;
+      const idx = raceTracks.indexOf(this.state.config.trackId as (typeof raceTracks)[number]);
+      if (idx >= 0) {
+        this.state.config.trackId = raceTracks[(idx + 1) % raceTracks.length];
+      }
       resetCarsForMatch(this.state, this.ctx);
     }
 

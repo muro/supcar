@@ -2,6 +2,7 @@ import {
   CarClassId,
   CarState,
   ClientMessage,
+  CosmeticLoadout,
   GameEvent,
   GameState,
   LanInfo,
@@ -103,6 +104,7 @@ export class NetworkClient {
     name: string;
     color: string;
     carClass?: CarClassId;
+    cosmetics?: Partial<CosmeticLoadout>;
     config: RoomConfig;
     startImmediately?: boolean;
   }): void {
@@ -114,6 +116,7 @@ export class NetworkClient {
       hostName: opts.name,
       hostColor: opts.color,
       hostClass: opts.carClass,
+      hostCosmetics: opts.cosmetics,
       config: opts.config,
       onLocalUpdate: (state, newEvents) => {
         this.prevState = this.latestState ?? state;
@@ -156,7 +159,8 @@ export class NetworkClient {
     inviteCode: string,
     name: string,
     color: string,
-    carClass?: CarClassId
+    carClass?: CarClassId,
+    cosmetics?: Partial<CosmeticLoadout>
   ): Promise<string> {
     this.leaveSession();
     this.mode = 'phone_guest';
@@ -165,7 +169,7 @@ export class NetworkClient {
     const guest = new PhoneGuestPeer({
       onMessage: (msg) => this.handleServerMessage(msg, 'phone_guest'),
       onOpen: () => {
-        guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass });
+        guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics });
       },
       onClose: () => {
         if (this.mode === 'phone_guest') {
@@ -213,10 +217,13 @@ export class NetworkClient {
           name: msg.name,
           color: msg.color,
           carClass: msg.carClass,
+          cosmetics: msg.cosmetics,
         });
       } else if (msg.type === 'update_config') {
         this.phoneHost.updateConfig({
           trackId: msg.trackId,
+          mode: msg.mode,
+          weather: msg.weather,
           botCount: msg.botCount,
           laps: msg.laps,
           isPublic: msg.isPublic,
@@ -268,7 +275,16 @@ export class NetworkClient {
     }
 
     const track = TRACKS[this.latestState.config.trackId];
-    stepSingleCarMovement(this.predictedCar, input, track, dt);
+    if (this.latestState.config.mode !== 'sumo') {
+      stepSingleCarMovement(
+        this.predictedCar,
+        input,
+        track,
+        dt,
+        this.latestState.weather,
+        this.latestState.surfaceZones
+      );
+    }
     this.pendingInputs.push({ input: { ...input }, dt });
     if (this.pendingInputs.length > 30) {
       this.pendingInputs.shift();
@@ -276,9 +292,13 @@ export class NetworkClient {
     this.predictedCar.hp = serverCar.hp;
     this.predictedCar.maxHp = serverCar.maxHp;
     this.predictedCar.carClass = serverCar.carClass;
+    this.predictedCar.cosmetics = serverCar.cosmetics;
     this.predictedCar.repairing = serverCar.repairing;
+    this.predictedCar.inRepairBay = serverCar.inRepairBay;
+    this.predictedCar.inKarussell = serverCar.inKarussell;
     this.predictedCar.stillTimer = serverCar.stillTimer;
     this.predictedCar.alive = serverCar.alive;
+    this.predictedCar.eliminated = serverCar.eliminated;
     this.predictedCar.shieldTimer = serverCar.shieldTimer;
     this.predictedCar.score = serverCar.score;
     this.predictedCar.kills = serverCar.kills;
@@ -289,6 +309,18 @@ export class NetworkClient {
     this.predictedCar.orbitMissiles = serverCar.orbitMissiles;
     this.predictedCar.mgLockTime = serverCar.mgLockTime;
     this.predictedCar.mgTargetId = serverCar.mgTargetId;
+    this.predictedCar.draftCharge = serverCar.draftCharge;
+    this.predictedCar.drafting = serverCar.drafting;
+    this.predictedCar.slingshotTimer = serverCar.slingshotTimer;
+    this.predictedCar.incomingMissileDist = serverCar.incomingMissileDist;
+    this.predictedCar.meleeSwingTimer = serverCar.meleeSwingTimer;
+    this.predictedCar.meleeSwingSide = serverCar.meleeSwingSide;
+    this.predictedCar.scytheSpin = serverCar.scytheSpin;
+    this.predictedCar.knockbackPct = serverCar.knockbackPct;
+    this.predictedCar.hasBomb = serverCar.hasBomb;
+    this.predictedCar.hasCrown = serverCar.hasCrown;
+    this.predictedCar.tauntText = serverCar.tauntText;
+    this.predictedCar.tauntTimer = serverCar.tauntTimer;
   }
 
   getInterpolatedState(nowMs: number): GameState | null {
@@ -406,8 +438,10 @@ export class NetworkClient {
         this.pendingInputs = this.pendingInputs.filter((p) => p.input.seq > serverCar.lastInputSeq);
         const replayed: CarState = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
         const track = TRACKS[state.config.trackId];
-        for (const pending of this.pendingInputs) {
-          stepSingleCarMovement(replayed, pending.input, track, pending.dt);
+        if (state.config.mode !== 'sumo') {
+          for (const pending of this.pendingInputs) {
+            stepSingleCarMovement(replayed, pending.input, track, pending.dt, state.weather, state.surfaceZones);
+          }
         }
 
         const err = Math.hypot(replayed.x - this.predictedCar.x, replayed.y - this.predictedCar.y);

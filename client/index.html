@@ -20,11 +20,14 @@
         <div class="lobby-shell">
           <header class="brand-header">
             <div>
-              <p class="eyebrow">DEATH RALLY × SUPER CARS II</p>
+              <p class="eyebrow">COMBAT RACING · BOSS RAIDS · ARENA BRAWLS</p>
               <h1 class="brand-title">SUPCAR</h1>
-              <p class="brand-sub">Checkpoint Brawl on Local Wi-Fi — No Online Server Needed</p>
+              <p class="brand-sub">Local Wi-Fi Multiplayer across Phones, iPads &amp; Laptops</p>
             </div>
             <div class="header-badges">
+              <button id="btn-open-garage" type="button" class="status-pill status-pill--gold">
+                <span id="garage-pill">GARAGE · LVL 1</span>
+              </button>
               <span id="conn-badge" class="status-pill">Phone Mode Ready</span>
               <span id="gamepad-badge" class="status-pill status-pill--accent" hidden>Controller Ready</span>
             </div>
@@ -44,13 +47,25 @@
                 placeholder="DUKE"
               />
 
-              <span class="field-label">Car Class</span>
-              <div id="class-picker" class="segmented segmented--3" role="group" aria-label="Choose car class">
-                <button type="button" class="seg-btn" data-class="light">Light</button>
+              <span class="field-label">Vehicle Class</span>
+              <div id="class-picker" class="segmented segmented--5" role="group" aria-label="Choose vehicle class">
+                <button type="button" class="seg-btn" data-class="light">Coupe</button>
                 <button type="button" class="seg-btn is-active" data-class="balanced">Rally</button>
-                <button type="button" class="seg-btn" data-class="heavy">Armored</button>
+                <button type="button" class="seg-btn" data-class="heavy">Plow</button>
+                <button type="button" class="seg-btn" data-class="bike">Bike</button>
+                <button type="button" class="seg-btn" data-class="chariot">Chariot</button>
               </div>
-              <p id="class-tagline" class="helper-text">Vagabond · Balanced rally · 100 HP</p>
+              <p id="class-tagline" class="helper-text">Vagabond · Balanced combat rally · 100 HP</p>
+
+              <span class="field-label">Game Mode</span>
+              <div id="home-mode-picker" class="segmented segmented--5" role="group" aria-label="Choose game mode">
+                <button type="button" class="seg-btn is-active" data-home-mode="race">Race</button>
+                <button type="button" class="seg-btn" data-home-mode="boss_raid">Boss</button>
+                <button type="button" class="seg-btn" data-home-mode="sumo">Sumo</button>
+                <button type="button" class="seg-btn" data-home-mode="bomb_tag">Bomb</button>
+                <button type="button" class="seg-btn" data-home-mode="crown">Crown</button>
+              </div>
+              <p id="home-mode-tagline" class="helper-text">Checkpoint Brawl · Combat racing with hazards, drafts &amp; elemental combos</p>
 
               <span class="field-label">Car Paint</span>
               <div id="color-picker" class="color-swatches" role="radiogroup" aria-label="Choose car color"></div>
@@ -153,17 +168,22 @@
                 </div>
 
                 <div class="setting-group">
-                  <span class="field-label">Your Car Class</span>
-                  <div id="lobby-class-picker" class="segmented segmented--3" role="group" aria-label="Change car class in lobby">
-                    <button type="button" class="seg-btn" data-lobby-class="light">Light</button>
+                  <span class="field-label">Your Vehicle</span>
+                  <div id="lobby-class-picker" class="segmented segmented--5" role="group" aria-label="Change vehicle in lobby">
+                    <button type="button" class="seg-btn" data-lobby-class="light">Coupe</button>
                     <button type="button" class="seg-btn is-active" data-lobby-class="balanced">Rally</button>
-                    <button type="button" class="seg-btn" data-lobby-class="heavy">Armored</button>
+                    <button type="button" class="seg-btn" data-lobby-class="heavy">Plow</button>
+                    <button type="button" class="seg-btn" data-lobby-class="bike">Bike</button>
+                    <button type="button" class="seg-btn" data-lobby-class="chariot">Chariot</button>
                   </div>
                 </div>
 
                 <div class="lobby-invite-bar">
                   <button id="btn-toggle-ready" type="button" class="btn btn--secondary">
                     Ready Up
+                  </button>
+                  <button id="btn-lobby-garage" type="button" class="btn btn--ghost">
+                    Garage Mods
                   </button>
                   <button id="btn-lobby-invite" type="button" class="btn btn--accent">
                     + Pair Nearby Phone
@@ -172,13 +192,33 @@
 
                 <div class="room-settings" id="host-controls">
                   <div class="setting-group">
-                    <span class="field-label">Track</span>
-                    <div id="track-selector" class="segmented" role="group" aria-label="Select track">
-                      <button type="button" class="seg-btn is-active" data-track="amiga_circuit">Turbo Circuit</button>
-                      <button type="button" class="seg-btn" data-track="crossroads_brawl">Death Crossroads</button>
+                    <span class="field-label">Game Mode</span>
+                    <div id="mode-selector" class="segmented segmented--5" role="group" aria-label="Select game mode">
+                      <button type="button" class="seg-btn is-active" data-mode="race">Race</button>
+                      <button type="button" class="seg-btn" data-mode="boss_raid">Boss</button>
+                      <button type="button" class="seg-btn" data-mode="sumo">Sumo</button>
+                      <button type="button" class="seg-btn" data-mode="bomb_tag">Bomb</button>
+                      <button type="button" class="seg-btn" data-mode="crown">Crown</button>
                     </div>
                   </div>
                   <div class="setting-group">
+                    <span class="field-label">Track / Arena</span>
+                    <div id="track-selector" class="segmented" role="group" aria-label="Select track">
+                      <button type="button" class="seg-btn is-active" data-track="amiga_circuit">Iron Crossing</button>
+                      <button type="button" class="seg-btn" data-track="drawbridge_gorge">Drawbridge Gorge</button>
+                      <button type="button" class="seg-btn" data-track="crossroads_brawl">Death Crossroads</button>
+                      <button type="button" class="seg-btn" data-track="thunderdome_arena">Thunderdome</button>
+                    </div>
+                  </div>
+                  <div class="setting-group">
+                    <span class="field-label">Weather</span>
+                    <div id="weather-selector" class="segmented segmented--3" role="group" aria-label="Select weather">
+                      <button type="button" class="seg-btn" data-weather="clear">Clear</button>
+                      <button type="button" class="seg-btn is-active" data-weather="dynamic">Dynamic</button>
+                      <button type="button" class="seg-btn" data-weather="rain">Rainstorm</button>
+                    </div>
+                  </div>
+                  <div id="laps-group" class="setting-group">
                     <span class="field-label">Race Laps</span>
                     <div id="laps-selector" class="segmented segmented--3" role="group" aria-label="Select lap count">
                       <button type="button" class="seg-btn" data-laps="3">3 Laps</button>
@@ -232,8 +272,17 @@
                 <strong id="hud-timer">4:00</strong>
               </div>
               <div class="stat-chip">
-                <span class="stat-label">LAP</span>
+                <span id="hud-lap-label" class="stat-label">LAP</span>
                 <strong id="hud-lap">1/5</strong>
+              </div>
+            </div>
+            <div id="boss-hud-bar" class="boss-hud-bar" hidden>
+              <div class="boss-hud-head">
+                <strong id="boss-hud-title">WAR RIG DREADNOUGHT · PHASE 1</strong>
+                <span id="boss-hud-hp">100%</span>
+              </div>
+              <div class="meter-track">
+                <div id="boss-hud-fill" class="meter-fill meter-fill--boss" style="width: 100%"></div>
               </div>
             </div>
             <ul id="kill-feed" class="kill-feed" aria-live="polite"></ul>
@@ -259,7 +308,7 @@
 
         <div class="hud-bottom-meters">
           <div class="meter-row">
-            <span class="meter-label">HULL</span>
+            <span id="hud-hp-label" class="meter-label">HULL</span>
             <div class="meter-track">
               <div id="hud-hp-fill" class="meter-fill meter-fill--hp" style="width: 100%"></div>
             </div>
@@ -315,6 +364,7 @@
           </div>
 
           <div class="touch-right-pad">
+            <button id="touch-horn-btn" type="button" class="brake-pill horn-pill">HORN</button>
             <button id="touch-boost-btn" type="button" class="action-circle action-circle--boost">
               <span>NITRO</span>
             </button>
@@ -330,13 +380,16 @@
       <section id="results-overlay" class="overlay-screen" hidden>
         <div class="lobby-shell lobby-shell--narrow">
           <div class="panel">
-            <p class="eyebrow">CHECKPOINT BRAWL FINISHED</p>
+            <p id="results-eyebrow" class="eyebrow">MATCH FINISHED</p>
             <h1 id="winner-heading" class="room-title">WINNER</h1>
+            <p id="results-xp-banner" class="xp-banner" hidden>+80 XP · +45 SCRAP earned!</p>
+            <div id="awards-grid" class="awards-grid"></div>
             <ol id="results-list" class="results-list"></ol>
             <div class="action-row">
-              <button id="btn-rematch" type="button" class="btn btn--primary">Race Again</button>
-              <button id="btn-results-return-lobby" type="button" class="btn btn--accent">Back to Lobby</button>
-              <button id="btn-results-lobby" type="button" class="btn btn--secondary">Quit to Menu</button>
+              <button id="btn-rematch" type="button" class="btn btn--primary">Play Again</button>
+              <button id="btn-results-honk" type="button" class="btn btn--ghost">Honk Cheer!</button>
+              <button id="btn-results-return-lobby" type="button" class="btn btn--accent">Lobby</button>
+              <button id="btn-results-lobby" type="button" class="btn btn--secondary">Menu</button>
             </div>
           </div>
         </div>
@@ -508,11 +561,44 @@
 
       <div class="controls-legend">
         <p><strong>Auto Machine Gun:</strong> Hold your nose aimed at a rival straight ahead to auto-fire.</p>
-        <p><strong>One Fire Button:</strong> Triggers collected Mines, Track Missiles, or Orbiting Missiles (or fires MG when empty).</p>
-        <p><strong>Controller (Bluetooth / USB):</strong> Stick/D-Pad steer · RT gas · LT brake · A/X/RB fire · B/Y/LB nitro.</p>
-        <p><strong>Keyboard:</strong> WASD / Arrows drive · Space / Click fire · Shift nitro · M mute.</p>
+        <p><strong>One Fire Button:</strong> Triggers collected Mines, Spikes, Oil Slick, Rip-Saw, EMP Nova, Track Missiles, or Orbit Missiles (or fires MG when empty).</p>
+        <p><strong>Flare Dodge &amp; Horn:</strong> Tap Nitro when an incoming missile ring flashes red to pop Flares. Press H / D-Pad Up / HORN pill to honk!</p>
+        <p><strong>Controller (Bluetooth / USB):</strong> Stick/D-Pad steer · RT gas · LT brake · A/X/RB fire · B/Y/LB nitro · D-Pad Up horn.</p>
+        <p><strong>Keyboard:</strong> WASD / Arrows drive · Space / Click fire · Shift nitro · H horn · M mute.</p>
       </div>
       <p id="dlg-controls-status" class="helper-text"></p>
+    </dialog>
+
+    <!-- NATIVE MODAL DIALOG: LOCAL GARAGE & PERSISTENT COSMETICS -->
+    <dialog id="garage-dialog" class="modal-dialog" closedby="any" aria-labelledby="garage-dialog-title">
+      <div class="dialog-head">
+        <h1 id="garage-dialog-title">Local Garage &amp; Mods</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Close garage">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+      <p id="garage-summary" class="helper-text">Level 1 · 120 Scrap · Saved on this device &amp; visible to all Wi-Fi players!</p>
+      <div class="setting-group">
+        <span class="field-label">Paint Livery</span>
+        <div id="garage-liveries" class="cosmetic-grid"></div>
+      </div>
+      <div class="setting-group">
+        <span class="field-label">Chassis / Roof Mod</span>
+        <div id="garage-roofs" class="cosmetic-grid"></div>
+      </div>
+      <div class="setting-group">
+        <span class="field-label">Exhaust Flame Color</span>
+        <div id="garage-flames" class="cosmetic-grid"></div>
+      </div>
+      <div class="setting-group">
+        <div class="panel-head">
+          <span class="field-label">Airhorn Sound</span>
+          <button id="btn-test-horn" type="button" class="btn btn--ghost btn--sm">Test Horn</button>
+        </div>
+        <div id="garage-horns" class="cosmetic-grid"></div>
+      </div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

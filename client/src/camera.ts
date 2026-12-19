@@ -1,4 +1,4 @@
-import { CarState, clamp, GameState } from '@supcar/shared';
+import { CarState, clamp, GameState, sampleSplineAtDistance, TRACKS } from '@supcar/shared';
 
 export interface CameraState {
   x: number;
@@ -28,11 +28,10 @@ export function addCameraImpulse(cam: CameraState, shakeAmount: number, heatAmou
 }
 
 /**
- * Dynamic overhead camera:
- * - Zooms out smoothly as your car accelerates, boosts, or launches off ramps.
- * - Zooms in closer during slow technical corners or respawns.
- * - Pulls out slightly and shifts gently toward nearby combat rivals and explosions.
- * - Shifts focus ahead of your car along its velocity vector so upcoming turns stay clear.
+ * Dynamic overhead camera with Curvature-Peek Look-Ahead:
+ * - Zooms out smoothly at high speed, during jumps, and when combat heats up.
+ * - Blends upcoming optimal racing-line apex into look-ahead so portrait phones never hit blind turns!
+ * - In Sumo Arena mode, smoothly keeps the shrinking voltage ring centered and readable.
  */
 export function updateDynamicCamera(
   cam: CameraState,
@@ -43,40 +42,50 @@ export function updateDynamicCamera(
   dt: number
 ): void {
   const safeDt = clamp(dt, 0.001, 0.05);
+  const track = TRACKS[state.config.trackId];
 
-  // Generous overhead view across portrait phones, landscape phones, and desktop monitors
   const minDim = Math.min(viewWidth, viewHeight);
   const maxDim = Math.max(viewWidth, viewHeight);
   const referenceSpan = minDim * 0.74 + maxDim * 0.26;
   const baseScale = clamp(referenceSpan / 1060, 0.44, 1.15);
 
   if (!focusCar) {
-    // Overview framing when spectating / in lobby preview
-    const targetZoom = baseScale * 0.48;
+    const cx = track.isArena && track.arenaCenter ? track.arenaCenter.x : track.worldWidth * 0.5;
+    const cy = track.isArena && track.arenaCenter ? track.arenaCenter.y : track.worldHeight * 0.5;
+    const targetZoom = baseScale * (track.isArena ? 0.7 : 0.48);
     cam.zoom += (targetZoom - cam.zoom) * Math.min(1, safeDt * 3);
-    cam.x += (1600 - cam.x) * Math.min(1, safeDt * 3);
-    cam.y += (1100 - cam.y) * Math.min(1, safeDt * 3);
+    cam.x += (cx - cam.x) * Math.min(1, safeDt * 3);
+    cam.y += (cy - cam.y) * Math.min(1, safeDt * 3);
     cam.shakeX = 0;
     cam.shakeY = 0;
     return;
   }
 
-  // 1. Speed-driven zoom factor calibrated to tuned arcade speed (325 cruise, 455 nitro)
+  // Dedicated arena framing for Voltage Ring Sumo so the whole electric ring stays readable on phones!
+  if (state.config.mode === 'sumo' && track.isArena && track.arenaCenter) {
+    const ringDiameter = state.arenaRadius * 2 + 190;
+    const fitZoom = clamp(minDim / ringDiameter, 0.34, 1.05);
+    const targetX = focusCar.alive ? track.arenaCenter.x * 0.7 + focusCar.x * 0.3 : track.arenaCenter.x;
+    const targetY = focusCar.alive ? track.arenaCenter.y * 0.7 + focusCar.y * 0.3 : track.arenaCenter.y;
+    const alpha = 1 - Math.exp(-5 * safeDt);
+    cam.zoom += (fitZoom - cam.zoom) * alpha;
+    cam.x += (targetX - cam.x) * alpha;
+    cam.y += (targetY - cam.y) * alpha;
+    applyCameraShake(cam, safeDt);
+    return;
+  }
+
+  // 1. Speed-driven zoom factor
   const speedNorm = clamp(focusCar.speed / 440, 0, 1.15);
-  let zoomFactor = 1.22 - speedNorm * 0.46; // ~1.22 stopped -> ~0.88 cruise -> ~0.70 nitro
+  let zoomFactor = 1.2 - speedNorm * 0.44;
 
-  if (focusCar.boosting) {
-    zoomFactor -= 0.06;
-  }
-  if (focusCar.z > 2) {
-    zoomFactor -= clamp(focusCar.z / 70, 0, 1) * 0.12;
-  }
+  if (focusCar.boosting || focusCar.slingshotTimer > 0) zoomFactor -= 0.06;
+  if (focusCar.z > 2) zoomFactor -= clamp(focusCar.z / 70, 0, 1) * 0.14;
 
-  // 2. Nearby combat & hazard framing ("what's going on")
+  // 2. Nearby combat & Boss framing
   let nearbyRivals = 0;
   let combatOffsetX = 0;
   let combatOffsetY = 0;
-  let closestRivalDist = Infinity;
 
   for (const other of state.cars) {
     if (other.id === focusCar.id || !other.alive) continue;
@@ -88,17 +97,25 @@ export function updateDynamicCamera(
       const weight = clamp(1 - dist / 560, 0.15, 1);
       combatOffsetX += dx * weight * 0.14;
       combatOffsetY += dy * weight * 0.14;
-      if (dist < closestRivalDist) closestRivalDist = dist;
     }
   }
 
-  // Pull out gently when engaged in close-quarters combat or missiles are flying nearby
+  if (state.boss?.alive) {
+    const dx = state.boss.x - focusCar.x;
+    const dy = state.boss.y - focusCar.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 620) {
+      const w = clamp(1 - dist / 620, 0.2, 1);
+      combatOffsetX += dx * w * 0.24;
+      combatOffsetY += dy * w * 0.24;
+      zoomFactor -= 0.08 * w;
+    }
+  }
+
   let missileThreat = 0;
   for (const m of state.missiles) {
     const dist = Math.hypot(m.x - focusCar.x, m.y - focusCar.y);
-    if (dist < 420) {
-      missileThreat += clamp(1 - dist / 420, 0.2, 1);
-    }
+    if (dist < 420) missileThreat += clamp(1 - dist / 420, 0.2, 1);
   }
 
   const combatPullOut =
@@ -108,37 +125,44 @@ export function updateDynamicCamera(
 
   zoomFactor -= combatPullOut;
 
-  // Tighter dramatic framing during countdown or right after getting wrecked
-  if (state.phase === 'countdown') {
-    zoomFactor = 1.1;
-  } else if (!focusCar.alive) {
-    zoomFactor = 1.02;
-  }
+  if (state.phase === 'countdown') zoomFactor = 1.08;
+  else if (!focusCar.alive) zoomFactor = 1.0;
 
-  zoomFactor = clamp(zoomFactor, 0.6, 1.24);
+  zoomFactor = clamp(zoomFactor, 0.58, 1.24);
   const targetZoom = baseScale * zoomFactor;
 
-  // Asymmetric spring: pull out quickly when action/speed rises, settle back in gently
   const zoomRate = targetZoom < cam.zoom ? 5.0 : 2.4;
   cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-zoomRate * safeDt));
 
-  // 3. Generous velocity look-ahead so upcoming corners stay clearly visible
-  const lookAheadScale = focusCar.alive ? 0.42 : 0.06;
-  const lookX = clamp(focusCar.vx * lookAheadScale, -220, 220);
-  const lookY = clamp(focusCar.vy * lookAheadScale, -220, 220);
+  // 3. Velocity + Curvature-Peek look-ahead so upcoming hairpins stay clear on portrait phones!
+  const lookAheadScale = focusCar.alive ? 0.4 : 0.06;
+  let lookX = clamp(focusCar.vx * lookAheadScale, -210, 210);
+  let lookY = clamp(focusCar.vy * lookAheadScale, -210, 210);
 
-  const clampedCombatX = clamp(combatOffsetX, -85, 85);
-  const clampedCombatY = clamp(combatOffsetY, -85, 85);
+  if (focusCar.alive && !track.isArena && focusCar.speed > 95) {
+    const peekDist = clamp(160 + focusCar.speed * 0.45, 160, 320);
+    const ahead = sampleSplineAtDistance(track, focusCar.splineDist + peekDist);
+    const peekDx = ahead.racingX - focusCar.x;
+    const peekDy = ahead.racingY - focusCar.y;
+    // Blend 30% of the upcoming racing-line apex direction into look-ahead
+    lookX = lookX * 0.72 + clamp(peekDx, -240, 240) * 0.34;
+    lookY = lookY * 0.72 + clamp(peekDy, -240, 240) * 0.34;
+  }
+
+  const clampedCombatX = clamp(combatOffsetX, -95, 95);
+  const clampedCombatY = clamp(combatOffsetY, -95, 95);
 
   const targetX = focusCar.x + lookX + clampedCombatX;
   const targetY = focusCar.y + lookY + clampedCombatY;
 
-  const followRate = 7.5;
-  const followAlpha = 1 - Math.exp(-followRate * safeDt);
+  const followAlpha = 1 - Math.exp(-7.5 * safeDt);
   cam.x += (targetX - cam.x) * followAlpha;
   cam.y += (targetY - cam.y) * followAlpha;
 
-  // 4. Decay action heat & trauma screen shake
+  applyCameraShake(cam, safeDt);
+}
+
+function applyCameraShake(cam: CameraState, safeDt: number): void {
   cam.actionHeat = Math.max(0, cam.actionHeat - safeDt * 0.7);
   if (cam.shake > 0.1) {
     cam.shake = Math.max(0, cam.shake - safeDt * 28);

@@ -1,47 +1,29 @@
 import { CarState, GameState, MATCH_DURATION_SEC, PlayerInput } from './types.js';
-import { sampleSplineAtDistance, TRACKS } from './tracks.js';
+import { evaluateDrawbridge, sampleSplineAtDistance, TRACKS } from './tracks.js';
 import { clamp, normalizeAngle } from './physics.js';
 
 export function computeBotInput(state: GameState, bot: CarState, dt: number): PlayerInput {
   const track = TRACKS[state.config.trackId];
 
   if (!bot.alive || state.phase !== 'racing') {
-    return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false };
+    return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false, horn: false };
   }
 
-  // Fair race start: staggered human-like launch reaction so all cars start together as a pack
   const raceElapsed = Math.max(0, MATCH_DURATION_SEC - state.phaseTimer);
-  if (raceElapsed < bot.launchDelay) {
-    return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false };
+  if (state.config.mode === 'race' && raceElapsed < bot.launchDelay) {
+    return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false, horn: false };
   }
 
-  // Field pit-stop repair: if critically damaged and safe from immediate traffic, stop briefly to repair
-  const hpRatio = bot.hp / Math.max(1, bot.maxHp);
-  const nearestRivalDist = state.cars.reduce((minD, c) => {
-    if (c.id === bot.id || !c.alive) return minD;
-    return Math.min(minD, Math.hypot(c.x - bot.x, c.y - bot.y));
-  }, Infinity);
-  if ((hpRatio < 0.25 || (bot.repairing && hpRatio < 0.6)) && nearestRivalDist > 260 && bot.repairBlockTimer <= 0) {
-    return {
-      seq: bot.lastInputSeq + 1,
-      steer: 0,
-      throttle: bot.speed > 18 ? -0.9 : 0,
-      fire: false,
-      boost: false,
-    };
-  }
-
-  // Detect stuck against wall and reverse-turn briefly
-  if (bot.speed < 40 && !bot.repairing) {
+  // Stuck detection & reverse recovery
+  if (bot.speed < 36 && !bot.repairing) {
     bot.stuckTimer += dt;
-    if (bot.stuckTimer > 1.2) {
-      bot.unstuckTimer = 0.65;
+    if (bot.stuckTimer > 1.15) {
+      bot.unstuckTimer = 0.6;
       bot.stuckTimer = 0;
     }
   } else {
     bot.stuckTimer = Math.max(0, bot.stuckTimer - dt * 2);
   }
-
   if (bot.unstuckTimer > 0) {
     bot.unstuckTimer = Math.max(0, bot.unstuckTimer - dt);
     return {
@@ -50,116 +32,272 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       throttle: -0.9,
       fire: false,
       boost: false,
+      horn: false,
     };
   }
 
-  // Deterministic lane preference & slight pace personality so bots race in a lively pack
   const hash = bot.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  const baseLaneOffset = ((hash % 5) - 2) * 22;
-  const paceFactor = 0.85 + (hash % 4) * 0.03; // 0.85..0.94
+  const paceFactor = 0.86 + (hash % 4) * 0.032; // 0.86..0.956
 
-  const lookAhead = clamp(150 + bot.speed * 0.35, 150, 280);
-  const targetSample = sampleSplineAtDistance(track, bot.splineDist + lookAhead);
-  const farSample = sampleSplineAtDistance(track, bot.splineDist + lookAhead + 180);
+  let targetX = bot.x + Math.cos(bot.angle) * 180;
+  let targetY = bot.y + Math.sin(bot.angle) * 180;
+  let desiredThrottle = paceFactor;
+  let boost = false;
+  let fire = false;
 
-  let targetX = targetSample.x + targetSample.nx * baseLaneOffset;
-  let targetY = targetSample.y + targetSample.ny * baseLaneOffset;
+  const mode = state.config.mode;
+  const center = track.arenaCenter ?? { x: track.worldWidth * 0.5, y: track.worldHeight * 0.5 };
 
-  // Opportunistically veer slightly toward nearby active pickups
-  let bestPickupDist = 175;
-  for (const p of state.pickups) {
-    if (!p.active) continue;
-    if (p.kind === 'repair' && bot.hp > bot.maxHp * 0.72) continue;
-    if (p.kind === 'nitro' && bot.nitro > 80) continue;
-    if (
-      (p.kind === 'mine' || p.kind === 'track_missile' || p.kind === 'orbit_missiles') &&
-      bot.weapon !== null
-    ) {
-      continue;
-    }
-    const dx = p.x - bot.x;
-    const dy = p.y - bot.y;
-    const d = Math.hypot(dx, dy);
-    if (d < bestPickupDist) {
-      const angDiff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - bot.angle));
-      if (angDiff < 0.75) {
-        bestPickupDist = d;
-        targetX = p.x;
-        targetY = p.y;
+  if (mode === 'sumo') {
+    // Stay inside shrinking voltage ring & ram nearest rival toward edge!
+    const distFromCenter = Math.hypot(bot.x - center.x, bot.y - center.y);
+    if (distFromCenter > state.arenaRadius * 0.7) {
+      targetX = center.x;
+      targetY = center.y;
+      boost = distFromCenter > state.arenaRadius * 0.82 && bot.nitro > 25;
+    } else {
+      let bestTarget: CarState | null = null;
+      let bestD = Infinity;
+      for (const other of state.cars) {
+        if (other.id === bot.id || !other.alive || other.eliminated) continue;
+        const d = Math.hypot(other.x - bot.x, other.y - bot.y);
+        if (d < bestD) {
+          bestD = d;
+          bestTarget = other;
+        }
       }
+      if (bestTarget) {
+        targetX = bestTarget.x + bestTarget.vx * 0.15;
+        targetY = bestTarget.y + bestTarget.vy * 0.15;
+        boost = bestD < 220 && bot.nitro > 40;
+      } else {
+        targetX = center.x;
+        targetY = center.y;
+      }
+    }
+  } else if (mode === 'bomb_tag') {
+    if (bot.hasBomb) {
+      // Hunt nearest rival & lunge-tag!
+      let nearest: CarState | null = null;
+      let minD = Infinity;
+      for (const other of state.cars) {
+        if (other.id === bot.id || !other.alive || other.bombShieldTimer > 0) continue;
+        const d = Math.hypot(other.x - bot.x, other.y - bot.y);
+        if (d < minD) {
+          minD = d;
+          nearest = other;
+        }
+      }
+      if (nearest) {
+        targetX = nearest.x + nearest.vx * 0.18;
+        targetY = nearest.y + nearest.vy * 0.18;
+        boost = minD < 320 && bot.nitro > 25;
+        fire = minD < 135 && bot.nitro > 20;
+      }
+    } else {
+      // Flee from bomb carrier while staying inside arena/track!
+      const carrier = state.cars.find((c) => c.hasBomb && c.alive);
+      if (carrier) {
+        const awayX = bot.x - carrier.x;
+        const awayY = bot.y - carrier.y;
+        const d = Math.hypot(awayX, awayY) || 1;
+        targetX = bot.x + (awayX / d) * 240;
+        targetY = bot.y + (awayY / d) * 240;
+        // Pull gently back toward arena center if near edge
+        if (track.isArena && Math.hypot(bot.x - center.x, bot.y - center.y) > (track.arenaBaseRadius ?? 640) * 0.72) {
+          const ang = Math.atan2(bot.y - center.y, bot.x - center.x) + 1.1;
+          targetX = center.x + Math.cos(ang) * 320;
+          targetY = center.y + Math.sin(ang) * 320;
+        }
+        boost = d < 220 && bot.nitro > 35;
+      }
+    }
+  } else if (mode === 'crown' && state.crown) {
+    if (bot.hasCrown) {
+      if (state.crown.extractActive) {
+        targetX = state.crown.extractX;
+        targetY = state.crown.extractY;
+        boost = bot.nitro > 35;
+      } else {
+        // Orbit safely away from closest pursuer
+        const s = sampleSplineAtDistance(track, bot.splineDist + 220);
+        targetX = s.racingX;
+        targetY = s.racingY;
+      }
+    } else {
+      targetX = state.crown.x;
+      targetY = state.crown.y;
+      boost = Math.hypot(targetX - bot.x, targetY - bot.y) > 220 && bot.nitro > 50;
+    }
+  } else if (mode === 'boss_raid' && state.boss?.alive) {
+    // Follow boss at firing range while dodging active mortar circles!
+    let dodgeX = 0;
+    let dodgeY = 0;
+    for (const m of state.boss.mortars) {
+      const dx = bot.x - m.x;
+      const dy = bot.y - m.y;
+      const d = Math.hypot(dx, dy);
+      if (d < m.radius + 55 && d > 1) {
+        dodgeX += (dx / d) * 220;
+        dodgeY += (dy / d) * 220;
+      }
+    }
+    if (Math.hypot(dodgeX, dodgeY) > 10) {
+      targetX = bot.x + dodgeX;
+      targetY = bot.y + dodgeY;
+      boost = bot.nitro > 30;
+    } else {
+      const behindBoss = sampleSplineAtDistance(track, state.boss.splineDist - 155);
+      const laneOff = ((hash % 3) - 1) * 44;
+      targetX = behindBoss.x + behindBoss.nx * laneOff;
+      targetY = behindBoss.y + behindBoss.ny * laneOff;
+      const distBoss = Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y);
+      if (distBoss > 320) boost = bot.nitro > 45;
+      if (distBoss < 280) {
+        targetX = state.boss.x;
+        targetY = state.boss.y;
+      }
+    }
+  } else {
+    // Classic Race Mode: follow optimal Gauss-Seidel racing line + pit repair + drawbridge bypass!
+    const hpRatio = bot.hp / Math.max(1, bot.maxHp);
+    const nearestRivalDist = state.cars.reduce((minD, c) => {
+      if (c.id === bot.id || !c.alive) return minD;
+      return Math.min(minD, Math.hypot(c.x - bot.x, c.y - bot.y));
+    }, Infinity);
+    if ((hpRatio < 0.25 || (bot.repairing && hpRatio < 0.6)) && nearestRivalDist > 260 && bot.repairBlockTimer <= 0) {
+      return {
+        seq: bot.lastInputSeq + 1,
+        steer: 0,
+        throttle: bot.speed > 18 ? -0.9 : 0,
+        fire: false,
+        boost: false,
+        horn: false,
+      };
+    }
+
+    const baseLaneOffset = ((hash % 5) - 2) * 16;
+    const lookAhead = clamp(150 + bot.speed * 0.35, 150, 275);
+    const targetSample = sampleSplineAtDistance(track, bot.splineDist + lookAhead);
+    const farSample = sampleSplineAtDistance(track, bot.splineDist + lookAhead + 160);
+
+    // Follow optimal racing line blended with subtle passing personality
+    targetX = targetSample.racingX + targetSample.nx * baseLaneOffset;
+    targetY = targetSample.racingY + targetSample.ny * baseLaneOffset;
+
+    // Smart Drawbridge bypass steering when bridge is opening/open!
+    if (track.drawbridge) {
+      const db = track.drawbridge;
+      const ev = evaluateDrawbridge(db, state.time);
+      const distToBridge = Math.hypot(db.x - bot.x, db.y - bot.y);
+      if (distToBridge < 360 && (ev.phase === 'warning' || ev.phase === 'rising' || ev.phase === 'open')) {
+        targetX = db.bypassRamp.x;
+        targetY = db.bypassRamp.y;
+        boost = bot.nitro > 20;
+      }
+    }
+
+    // Opportunistically veer toward nearby active pickups or landed Gold Supply Drop
+    let bestPickupDist = 180;
+    for (const drop of state.supplyDrops) {
+      if (!drop.landed) continue;
+      const d = Math.hypot(drop.x - bot.x, drop.y - bot.y);
+      if (d < 260) {
+        bestPickupDist = d;
+        targetX = drop.x;
+        targetY = drop.y;
+      }
+    }
+    for (const p of state.pickups) {
+      if (!p.active) continue;
+      if (p.kind === 'repair' && bot.hp > bot.maxHp * 0.72) continue;
+      if (p.kind === 'nitro' && bot.nitro > 80) continue;
+      if (p.kind !== 'repair' && p.kind !== 'nitro' && bot.weapon !== null) continue;
+      const dx = p.x - bot.x;
+      const dy = p.y - bot.y;
+      const d = Math.hypot(dx, dy);
+      if (d < bestPickupDist) {
+        const angDiff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - bot.angle));
+        if (angDiff < 0.72) {
+          bestPickupDist = d;
+          targetX = p.x;
+          targetY = p.y;
+        }
+      }
+    }
+
+    // Use precomputed velocity profile to brake smoothly into heavy hairpins!
+    const startRamp = clamp((raceElapsed - bot.launchDelay) / 1.2, 0.35, 1.0);
+    desiredThrottle = paceFactor * startRamp;
+    if (targetSample.isBrakingZone && bot.speed > targetSample.targetSpeed + 25) {
+      desiredThrottle = 0.25;
+    } else {
+      const curveDot = targetSample.tx * farSample.tx + targetSample.ty * farSample.ty;
+      if (curveDot < 0.55 && bot.speed > 250) desiredThrottle = 0.62;
+      if (raceElapsed > 4.5 && curveDot > 0.9 && bot.nitro > 62) boost = true;
     }
   }
 
   const desiredAngle = Math.atan2(targetY - bot.y, targetX - bot.x);
   const angleErr = normalizeAngle(desiredAngle - bot.angle);
-  const steer = clamp(angleErr * 1.75, -1, 1);
-
-  // Check corner sharpness ahead to moderate throttle smoothly on hairpins
-  const curveDot = targetSample.tx * farSample.tx + targetSample.ty * farSample.ty;
-  // Ease throttle gently over the first 1.2s after launch so grid stays tightly bunched
-  const startRamp = clamp((raceElapsed - bot.launchDelay) / 1.2, 0.35, 1.0);
-  let throttle = paceFactor * startRamp;
-  if (Math.abs(angleErr) > 1.0 && bot.speed > 190) {
-    throttle = 0.3;
-  } else if (curveDot < 0.55 && bot.speed > 250) {
-    throttle = 0.62;
+  const steer = clamp(angleErr * 1.8, -1, 1);
+  if (Math.abs(angleErr) > 1.15 && bot.speed > 195) {
+    desiredThrottle = Math.min(desiredThrottle, 0.32);
   }
 
-  // Hold off on Nitro boost during the opening 4.5s so bots don't run away on launch
-  const boost = raceElapsed > 4.5 && curveDot > 0.9 && Math.abs(angleErr) < 0.22 && bot.nitro > 62;
+  // Bot Flare Dodge (35% reflex chance when missile is danger-close!)
+  if (bot.incomingMissileDist > 0 && bot.incomingMissileDist < 190 && bot.nitro >= 20 && state.tick % 9 === hash % 9) {
+    boost = true;
+  }
 
-  // Decide whether to trigger special weapon
-  let fire = false;
-  if (bot.weapon === 'track_missile') {
-    // Fire when a rival is ahead within reasonable distance
-    for (const other of state.cars) {
-      if (other.id === bot.id || !other.alive || other.shieldTimer > 0) continue;
-      let aheadDist = other.splineDist - bot.splineDist;
-      if (aheadDist < 0) aheadDist += track.totalLength;
-      if (aheadDist > 90 && aheadDist < 760) {
+  // Special weapon trigger logic across all 7 weapons!
+  if (mode !== 'bomb_tag' && bot.weapon) {
+    if (bot.weapon === 'track_missile' || bot.weapon === 'ripsaw') {
+      if (mode === 'boss_raid' && state.boss?.alive && Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y) < 420) {
         fire = true;
-        break;
+      } else {
+        for (const other of state.cars) {
+          if (other.id === bot.id || !other.alive || other.shieldTimer > 0) continue;
+          const d = Math.hypot(other.x - bot.x, other.y - bot.y);
+          const ang = Math.abs(normalizeAngle(Math.atan2(other.y - bot.y, other.x - bot.x) - bot.angle));
+          if (d < 460 && ang < (bot.weapon === 'ripsaw' ? 0.32 : 0.9)) {
+            fire = true;
+            break;
+          }
+        }
       }
-    }
-  } else if (bot.weapon === 'mine') {
-    // Drop mine when someone is close behind or in traffic
-    for (const other of state.cars) {
-      if (other.id === bot.id || !other.alive) continue;
-      const dist = Math.hypot(other.x - bot.x, other.y - bot.y);
-      if (dist < 240) {
-        fire = true;
-        break;
-      }
-    }
-  } else if (bot.weapon === 'orbit_missiles') {
-    // Activate orbiting missiles when rivals or enemy rockets are close
-    for (const other of state.cars) {
-      if (other.id === bot.id || !other.alive) continue;
-      if (Math.hypot(other.x - bot.x, other.y - bot.y) < 260) {
-        fire = true;
-        break;
-      }
-    }
-    if (!fire) {
-      for (const m of state.missiles) {
-        if (m.ownerId !== bot.id && Math.hypot(m.x - bot.x, m.y - bot.y) < 220) {
+    } else if (bot.weapon === 'mine' || bot.weapon === 'caltrops' || bot.weapon === 'oil_slick') {
+      for (const other of state.cars) {
+        if (other.id === bot.id || !other.alive) continue;
+        if (Math.hypot(other.x - bot.x, other.y - bot.y) < 250) {
           fire = true;
           break;
+        }
+      }
+    } else if (bot.weapon === 'orbit_missiles' || bot.weapon === 'emp_pulse') {
+      const range = bot.weapon === 'emp_pulse' ? 165 : 260;
+      if (mode === 'boss_raid' && state.boss?.alive && Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y) < range + 40) {
+        fire = true;
+      } else {
+        for (const other of state.cars) {
+          if (other.id === bot.id || !other.alive) continue;
+          if (Math.hypot(other.x - bot.x, other.y - bot.y) < range) {
+            fire = true;
+            break;
+          }
         }
       }
     }
   }
 
-  // Avoid holding fire continuously if already pressed last tick so edge-triggers re-arm cleanly
-  if (fire && bot.fireHeld) {
-    fire = false;
-  }
+  if (fire && bot.fireHeld) fire = false;
 
   return {
     seq: bot.lastInputSeq + 1,
     steer,
-    throttle,
+    throttle: clamp(desiredThrottle, -1, 1),
     fire,
     boost,
+    horn: false,
   };
 }
