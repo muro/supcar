@@ -154,7 +154,11 @@ export class GameRoom {
       // Switch to default track for arena-only modes if host didn't explicitly pass a track
       if (!partial.trackId && (partial.mode === 'sumo' || partial.mode === 'bomb_tag' || partial.mode === 'crown')) {
         this.state.config.trackId = 'thunderdome_arena';
-      } else if (!partial.trackId && partial.mode === 'race' && this.state.config.trackId === 'thunderdome_arena') {
+      } else if (
+        !partial.trackId &&
+        (partial.mode === 'race' || partial.mode === 'leash') &&
+        this.state.config.trackId === 'thunderdome_arena'
+      ) {
         this.state.config.trackId = 'amiga_circuit';
       }
     }
@@ -269,7 +273,7 @@ export class GameRoom {
     // Auto-rematch in public rooms after post-match timer expires
     if (this.state.phase === 'finished' && this.state.phaseTimer <= 0 && this.state.config.isPublic) {
       // Rotate track on public rematch for variety
-      const raceTracks = ['amiga_circuit', 'drawbridge_gorge', 'crossroads_brawl'] as const;
+      const raceTracks = ['amiga_circuit', 'drawbridge_gorge', 'slag_foundry', 'crossroads_brawl'] as const;
       const idx = raceTracks.indexOf(this.state.config.trackId as (typeof raceTracks)[number]);
       if (idx >= 0) {
         this.state.config.trackId = raceTracks[(idx + 1) % raceTracks.length];

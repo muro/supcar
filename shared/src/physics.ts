@@ -33,11 +33,17 @@ import {
   FIELD_REPAIR_STOP_DELAY,
   FIRE_DPS,
   FIRE_TTL,
+  FLAK_COOLDOWN,
+  FLAK_DAMAGE,
+  FLAK_RANGE,
   FLARE_DODGE_WINDOW_DIST,
   FLARE_NITRO_COST,
   GameEvent,
   GameEventType,
   GameState,
+  HazardSwitchState,
+  LEASH_DISTANCE,
+  LEASH_ROUNDS_TO_WIN,
   MATCH_DURATION_SEC,
   MatchAward,
   MAX_SURFACE_ZONES,
@@ -113,11 +119,17 @@ import {
 } from './types.js';
 import {
   advanceTrackDistance,
+  BRIDGE_TRAVEL_SEC,
   evaluateDrawbridge,
+  evaluatePendulum,
   evaluateTrainCrossing,
   getSpawnTransform,
+  HAZARD_WARNING_SEC,
+  queryShortcutLane,
   queryTrackPoint,
   sampleSplineAtDistance,
+  SLAG_BURN_SEC,
+  TRAIN_AMBUSH_SEC,
   TRACKS,
   TrackDefinition,
 } from './tracks.js';
@@ -126,8 +138,6 @@ export interface SimContext {
   nextEntityId: number;
   nextEventId: number;
   rngState: number;
-  lastTrainCycle: number;
-  lastBridgeCycle: number;
   supplyDropCooldown: number;
   rainPuddleTimer: number;
 }
@@ -137,8 +147,6 @@ export function createSimContext(seed = 1337): SimContext {
     nextEntityId: 1,
     nextEventId: 1,
     rngState: seed >>> 0 || 1,
-    lastTrainCycle: -1,
-    lastBridgeCycle: -1,
     supplyDropCooldown: 26,
     rainPuddleTimer: 7,
   };
@@ -256,6 +264,7 @@ export function createInitialProps(ctx: SimContext, track: TrackDefinition): Pro
   return track.propSpawns.map((p) => ({
     id: ctx.nextEntityId++,
     kind: p.kind,
+    shortcutId: p.shortcutId,
     x: p.x,
     y: p.y,
     angle: p.angle,
@@ -352,6 +361,8 @@ export function createCarState(opts: {
     nextCheckpoint: 0,
     totalCheckpoints: 0,
     splineDist: spawn.splineDist,
+    raceProgress: spawn.splineDist - opts.track.totalLength,
+    shortcutId: null,
 
     weapon: null,
     weaponAmmo: 0,
@@ -372,6 +383,12 @@ export function createCarState(opts: {
     empSlowTimer: 0,
     burnTimer: 0,
     wallPinImmunity: 0,
+    lungeCooldown: 0,
+    supersonicTimer: 0,
+    supersonic: false,
+    demoCooldown: 0,
+    hitFlashTimer: 0,
+    pendulumHitCooldown: 0,
     meleeCooldown: 0,
     meleeSwingTimer: 0,
     meleeSwingSide: 1,
@@ -380,11 +397,15 @@ export function createCarState(opts: {
 
     knockbackPct: 0,
     eliminated: false,
+    roundWins: 0,
     hasBomb: false,
     bombShieldTimer: 0,
     hasCrown: false,
 
     bountyStreak: 0,
+    combo: 0,
+    comboTimer: 0,
+    streak: 0,
     nemesisId: null,
     killedByCounts: {},
     tauntText: '',
@@ -393,12 +414,26 @@ export function createCarState(opts: {
 
     lastDamagedBy: null,
     lastDamageTime: -99,
+    lastRamTime: -99,
+    lastRammedBy: null,
     recentAttackers: {},
     stuckTimer: 0,
     unstuckTimer: 0,
 
     stats: createEmptyStats(),
   };
+}
+
+function createHazardSwitches(track: TrackDefinition): HazardSwitchState[] {
+  return track.hazardSwitches.map(({ id, kind }) => {
+    const target = kind === 'train_trigger' ? track.trainCrossing!
+      : kind === 'drawbridge_trigger' ? track.drawbridge! : track.slagLadle!;
+    const angle = 'railAngle' in target ? target.railAngle : target.angle;
+    return {
+      id, kind, phase: 'ready', cooldown: 0, activeTimer: 0,
+      targetX: target.x, targetY: target.y, angle, triggeredBy: null,
+    };
+  });
 }
 
 export function createInitialGameState(
@@ -436,6 +471,7 @@ export function createInitialGameState(
     mines: [],
     sawblades: [],
     surfaceZones: [],
+    hazardSwitches: createHazardSwitches(track),
     props: createInitialProps(ctx, track),
     supplyDrops: [],
     pickups: createInitialPickups(ctx, track),
@@ -489,166 +525,68 @@ function resetModeState(state: GameState, ctx: SimContext, track: TrackDefinitio
   }
 }
 
-export function resetCarsForMatch(state: GameState, ctx: SimContext): void {
-  const track = TRACKS[state.config.trackId];
+function resetGrid(
+  state: GameState, ctx: SimContext, track: TrackDefinition, reason: 'match' | 'lobby' | 'round'
+): void {
   state.bullets = [];
   state.missiles = [];
   state.mines = [];
   state.sawblades = [];
   state.surfaceZones = [];
+  state.hazardSwitches = createHazardSwitches(track);
   state.supplyDrops = [];
-  state.events = [];
-  state.killFeed = [];
-  state.awards = [];
-  state.winnerId = null;
-  state.overdriveActive = false;
-  state.suddenDeath = false;
-  state.bountyCarId = null;
-  state.checkpointFirstLapClaimed = {};
-  state.weather = state.config.weather === 'rain' ? 'rain' : 'clear';
-  state.weatherTimer = 32 + nextRand(ctx) * 16;
   state.pickups = createInitialPickups(ctx, track);
   state.debris = createInitialDebris(ctx, track);
   state.props = createInitialProps(ctx, track);
+  state.checkpointFirstLapClaimed = {};
+  if (reason !== 'round') {
+    state.events = [];
+    state.killFeed = [];
+    state.awards = [];
+    state.winnerId = null;
+    state.overdriveActive = false;
+    state.suddenDeath = false;
+    state.bountyCarId = null;
+    state.cars.sort((a, b) => Number(a.isBot) - Number(b.isBot));
+  }
+
+  state.cars.forEach((car, slotIndex) => {
+    const fresh = createCarState({ ...car, track, slotIndex, totalSlots: state.cars.length });
+    const { score, kills, deaths, roundWins, stats, killedByCounts, nemesisId } = car;
+    // Keep the same car objects and input sequence numbers across resets.
+    Object.assign(car, fresh, {
+      connected: car.connected,
+      ready: reason === 'lobby' ? car.isBot : car.ready,
+      lastInputSeq: car.lastInputSeq,
+      shieldTimer: reason === 'lobby' ? 0 : 1,
+      nitro: reason === 'lobby' ? 50 : 55,
+    });
+    if (reason === 'round') {
+      Object.assign(car, { score, kills, deaths, roundWins, stats, killedByCounts, nemesisId });
+    }
+  });
+}
+
+export function resetCarsForMatch(state: GameState, ctx: SimContext): void {
+  const track = TRACKS[state.config.trackId];
+  state.weather = state.config.weather === 'rain' ? 'rain' : 'clear';
+  state.weatherTimer = 32 + nextRand(ctx) * 16;
+  resetGrid(state, ctx, track, 'match');
   state.phase = 'countdown';
   state.phaseTimer = COUNTDOWN_SEC;
-  ctx.lastTrainCycle = -1;
-  ctx.lastBridgeCycle = -1;
   ctx.supplyDropCooldown = 24;
   ctx.rainPuddleTimer = 6;
-
-  state.cars.sort((a, b) => Number(a.isBot) - Number(b.isBot));
-  const totalSlots = state.cars.length;
-
-  state.cars.forEach((car, idx) => {
-    const spawn = getSpawnTransform(track, idx, totalSlots);
-    const spec = CAR_CLASSES[car.carClass];
-    car.x = spawn.x;
-    car.y = spawn.y;
-    car.vx = 0;
-    car.vy = 0;
-    car.angle = spawn.angle;
-    car.angularVel = 0;
-    car.speed = 0;
-    car.z = 0;
-    car.vz = 0;
-    car.hp = spec.maxHp;
-    car.maxHp = spec.maxHp;
-    car.nitro = 55;
-    car.drifting = false;
-    car.boosting = false;
-    car.offRoad = false;
-    car.inRepairBay = false;
-    car.inKarussell = false;
-    car.repairing = false;
-    car.stillTimer = 0;
-    car.repairBlockTimer = 0;
-    car.launchDelay = car.isBot ? 0.35 + (idx % 5) * 0.12 : 0;
-    car.alive = true;
-    car.respawnTimer = 0;
-    car.shieldTimer = 1.0;
-    car.score = 0;
-    car.kills = 0;
-    car.deaths = 0;
-    car.lap = 1;
-    car.nextCheckpoint = 0;
-    car.totalCheckpoints = 0;
-    car.splineDist = spawn.splineDist;
-    car.weapon = null;
-    car.weaponAmmo = 0;
-    car.orbitMissiles = [];
-    car.mgCooldown = 0;
-    car.mgLockTime = 0;
-    car.mgTargetId = null;
-    car.fireHeld = false;
-    car.boostHeld = false;
-    car.draftCharge = 0;
-    car.drafting = false;
-    car.slingshotTimer = 0;
-    car.punctureTimer = 0;
-    car.empSlowTimer = 0;
-    car.burnTimer = 0;
-    car.wallPinImmunity = 0;
-    car.meleeCooldown = 0;
-    car.meleeSwingTimer = 0;
-    car.incomingMissileDist = 0;
-    car.knockbackPct = 0;
-    car.eliminated = false;
-    car.hasBomb = false;
-    car.bombShieldTimer = 0;
-    car.hasCrown = false;
-    car.bountyStreak = 0;
-    car.nemesisId = null;
-    car.killedByCounts = {};
-    car.tauntText = '';
-    car.tauntTimer = 0;
-    car.hornCooldown = 0;
-    car.lastDamagedBy = null;
-    car.lastDamageTime = -99;
-    car.recentAttackers = {};
-    car.stuckTimer = 0;
-    car.unstuckTimer = 0;
-    car.stats = createEmptyStats();
-  });
-
   resetModeState(state, ctx, track);
 }
 
 export function returnStateToLobby(state: GameState, ctx: SimContext): void {
-  const track = TRACKS[state.config.trackId];
-  state.bullets = [];
-  state.missiles = [];
-  state.mines = [];
-  state.sawblades = [];
-  state.surfaceZones = [];
-  state.supplyDrops = [];
-  state.events = [];
-  state.killFeed = [];
-  state.awards = [];
-  state.winnerId = null;
+  resetGrid(state, ctx, TRACKS[state.config.trackId], 'lobby');
   state.boss = null;
   state.crown = null;
-  state.overdriveActive = false;
-  state.suddenDeath = false;
-  state.bountyCarId = null;
-  state.checkpointFirstLapClaimed = {};
-  state.pickups = createInitialPickups(ctx, track);
-  state.debris = createInitialDebris(ctx, track);
-  state.props = createInitialProps(ctx, track);
+  state.arenaRound = 1;
+  state.arenaRoundTimer = 0;
   state.phase = 'lobby';
   state.phaseTimer = 0;
-
-  state.cars.sort((a, b) => Number(a.isBot) - Number(b.isBot));
-  const totalSlots = state.cars.length;
-  state.cars.forEach((car, idx) => {
-    const spawn = getSpawnTransform(track, idx, totalSlots);
-    const spec = CAR_CLASSES[car.carClass];
-    car.x = spawn.x;
-    car.y = spawn.y;
-    car.vx = 0;
-    car.vy = 0;
-    car.angle = spawn.angle;
-    car.angularVel = 0;
-    car.speed = 0;
-    car.z = 0;
-    car.vz = 0;
-    car.hp = spec.maxHp;
-    car.maxHp = spec.maxHp;
-    car.nitro = 50;
-    car.alive = true;
-    car.eliminated = false;
-    car.hasBomb = false;
-    car.hasCrown = false;
-    car.knockbackPct = 0;
-    car.repairing = false;
-    car.stillTimer = 0;
-    car.repairBlockTimer = 0;
-    car.weapon = null;
-    car.weaponAmmo = 0;
-    car.orbitMissiles = [];
-    car.ready = car.isBot;
-    car.splineDist = spawn.splineDist;
-  });
 }
 
 function pushEvent(
@@ -693,6 +631,106 @@ function setTaunt(car: CarState, text: string, duration = 1.5): void {
   car.tauntTimer = duration;
 }
 
+function announce(state: GameState, ctx: SimContext, label: string, actor: CarState, target?: CarState): void {
+  const at = target ?? actor;
+  pushEvent(state, ctx, 'announce', at.x, at.y, { label, actorId: actor.id, targetId: target?.id });
+}
+
+function touchesZone(z: SurfaceZoneState, x: number, y: number, radius = 0): boolean {
+  const dx = x - z.x;
+  const dy = y - z.y;
+  if (!z.length || !z.width) return Math.hypot(dx, dy) <= z.radius + radius;
+  const cos = Math.cos(z.angle ?? 0);
+  const sin = Math.sin(z.angle ?? 0);
+  const along = Math.abs(dx * cos + dy * sin) - z.length / 2;
+  const across = Math.abs(dy * cos - dx * sin) - z.width / 2;
+  return Math.hypot(Math.max(0, along), Math.max(0, across)) <= radius;
+}
+
+function triggerSwitch(
+  state: GameState, ctx: SimContext, track: TrackDefinition, x: number, y: number, actorId: string, radius: number
+): boolean {
+  if (actorId === 'boss') return false;
+  for (const def of track.hazardSwitches) {
+    if (Math.hypot(x - def.x, y - def.y) > def.radius + radius) continue;
+    const sw = state.hazardSwitches.find(s => s.id === def.id);
+    if (!sw || sw.phase !== 'ready' || sw.cooldown > 0) continue;
+    sw.triggeredBy = actorId;
+    sw.cooldown = def.cooldownSec;
+    sw.phase = 'warning';
+    sw.activeTimer = HAZARD_WARNING_SEC[sw.kind];
+    const type = sw.kind === 'train_trigger' ? 'train_horn'
+      : sw.kind === 'drawbridge_trigger' ? 'drawbridge_alarm' : 'announce';
+    pushEvent(state, ctx, type, sw.targetX, sw.targetY, { actorId, label: def.label + '!' });
+    return true;
+  }
+  return false;
+}
+
+function stepHazardSwitches(state: GameState, ctx: SimContext, track: TrackDefinition, dt: number): void {
+  for (const sw of state.hazardSwitches) {
+    sw.cooldown = Math.max(0, sw.cooldown - dt);
+    if (sw.phase === 'ready') continue;
+    sw.activeTimer = Math.max(0, sw.activeTimer - dt);
+    if (sw.kind === 'slag_ladle' && track.slagLadle) {
+      const aim = track.slagLadle.angle + Math.PI / 2;
+      const swing = sw.phase === 'warning'
+        ? 1 - sw.activeTimer / HAZARD_WARNING_SEC.slag_ladle
+        : Math.min(1, sw.activeTimer);
+      sw.angle = aim - Math.cos(swing * Math.PI / 2) * Math.PI / 2;
+    }
+    if (sw.activeTimer > 1e-8) continue;
+    if (sw.phase === 'active') {
+      sw.phase = 'ready';
+      sw.activeTimer = 0;
+      sw.triggeredBy = null;
+      continue;
+    }
+    sw.phase = 'active';
+    if (sw.kind === 'train_trigger') {
+      sw.activeTimer = TRAIN_AMBUSH_SEC;
+    } else if (sw.kind === 'drawbridge_trigger') {
+      sw.activeTimer = track.drawbridge!.openSec + BRIDGE_TRAVEL_SEC * 2;
+    } else {
+      sw.activeTimer = SLAG_BURN_SEC;
+      const ladle = track.slagLadle!;
+      // Pour again into the same bed, even if someone recently cracked the crust.
+      state.surfaceZones = state.surfaceZones.filter(z => z.kind !== 'slag' && z.kind !== 'slag_crust');
+      spawnSurfaceZone(state, ctx, 'slag', ladle.x, ladle.y, ladle.width / 2, SLAG_BURN_SEC, sw.triggeredBy, ladle);
+      pushEvent(state, ctx, 'announce', ladle.x, ladle.y, { actorId: sw.triggeredBy ?? undefined, label: 'SLAG TRAP' });
+    }
+  }
+}
+
+function hitSwitchOrCrust(
+  state: GameState, ctx: SimContext, track: TrackDefinition, shot: { x: number; y: number; ownerId: string }, radius: number
+): boolean {
+  if (shot.ownerId === 'boss') return false;
+  if (triggerSwitch(state, ctx, track, shot.x, shot.y, shot.ownerId, radius)) return true;
+  for (const z of state.surfaceZones) {
+    if (z.kind !== 'slag_crust' || !touchesZone(z, shot.x, shot.y, radius)) continue;
+    z.kind = 'slag';
+    z.ttl = z.maxTtl = SLAG_BURN_SEC;
+    z.ownerId = shot.ownerId;
+    pushEvent(state, ctx, 'announce', z.x, z.y, { actorId: shot.ownerId, label: 'SLAG TRAP' });
+    return true;
+  }
+  return false;
+}
+
+function steamBlast(state: GameState, ctx: SimContext, slag: SurfaceZoneState, waterOwner: string | null): void {
+  const actorId = waterOwner ?? slag.ownerId;
+  slag.kind = 'steam';
+  slag.ttl = slag.maxTtl = STEAM_TTL;
+  pushEvent(state, ctx, 'steam_puff', slag.x, slag.y, { actorId: actorId ?? undefined, label: 'STEAM BLAST!' });
+  for (const car of state.cars) {
+    if (!car.alive || car.z > 18 || !touchesZone(slag, car.x, car.y, 46)) continue;
+    const angle = Math.atan2(car.y - slag.y, car.x - slag.x);
+    car.burnTimer = 0;
+    applyDamage(state, ctx, car, 22, actorId, Math.cos(angle) * 330, Math.sin(angle) * 330);
+  }
+}
+
 /**
  * Unified SurfaceZone spawner strictly capped at MAX_SURFACE_ZONES (16) for tiny 20Hz JSON snapshots.
  */
@@ -704,10 +742,15 @@ function spawnSurfaceZone(
   y: number,
   radius: number,
   ttl: number,
-  ownerId: string | null
+  ownerId: string | null,
+  strip?: TrackDefinition['slagLadle']
 ): void {
   // Check immediate elemental reactions on overlap!
   for (const z of state.surfaceZones) {
+    if (kind === 'water' && z.kind === 'slag' && touchesZone(z, x, y, radius)) {
+      steamBlast(state, ctx, z, ownerId);
+      return;
+    }
     const dist = Math.hypot(z.x - x, z.y - y);
     if (dist < z.radius + radius * 0.75) {
       if (kind === 'fire' && z.kind === 'oil') {
@@ -743,6 +786,7 @@ function spawnSurfaceZone(
     ttl,
     maxTtl: ttl,
     ownerId,
+    ...(strip && { length: strip.length, width: strip.width, angle: strip.angle }),
   });
 }
 
@@ -783,6 +827,8 @@ function igniteOilNear(
   return ignited;
 }
 
+type DamageCause = 'SLAMMED' | 'TRAIN TAKEDOWN' | 'SLAG TRAP' | 'SUPERSONIC DEMO';
+
 function applyDamage(
   state: GameState,
   ctx: SimContext,
@@ -791,7 +837,8 @@ function applyDamage(
   attackerId: string | null,
   knockVx = 0,
   knockVy = 0,
-  isRam = false
+  isRam = false,
+  cause?: DamageCause
 ): void {
   if (!victim.alive || victim.shieldTimer > 0) return;
   // Friendly fire disabled in Co-op Boss Raid!
@@ -800,7 +847,9 @@ function applyDamage(
   }
 
   const spec = CAR_CLASSES[victim.carClass];
-  const scaledDamage = damage * spec.armorDamageMult;
+  // Demos, wall slams and molten slag have fixed damage, including against armor.
+  const scaledDamage = cause && cause !== 'TRAIN TAKEDOWN' ? damage : damage * spec.armorDamageMult;
+  victim.hitFlashTimer = 0.13;
 
   if (state.config.mode === 'sumo') {
     // Voltage Ring Sumo: damage builds Knockback % (0..250%) and launches car!
@@ -832,7 +881,11 @@ function applyDamage(
     victim.lastDamagedBy = attackerId;
     victim.lastDamageTime = state.time;
     victim.recentAttackers[attackerId] = state.time;
-    if (isRam) {
+    if (isRam || cause === 'SLAMMED') {
+      if (isRam) {
+        victim.lastRammedBy = attackerId;
+        victim.lastRamTime = state.time;
+      }
       const attacker = findCar(state, attackerId);
       if (attacker) attacker.stats.ramDamage += scaledDamage;
     }
@@ -842,10 +895,11 @@ function applyDamage(
     actorId: attackerId ?? undefined,
     targetId: victim.id,
     value: Math.max(1, Math.round(scaledDamage)),
+    label: cause,
   });
 
   if (victim.hp <= 0) {
-    wreckCar(state, ctx, victim, attackerId);
+    wreckCar(state, ctx, victim, attackerId, undefined, cause);
   }
 }
 
@@ -863,12 +917,20 @@ function wreckCar(
   ctx: SimContext,
   victim: CarState,
   directKillerId: string | null,
-  customRespawnSec?: number
+  customRespawnSec?: number,
+  cause?: DamageCause
 ): void {
+  if (!victim.alive) return;
+  const leash = state.config.mode === 'leash';
+  const shutdown = victim.streak >= 3;
   victim.alive = false;
-  victim.respawnTimer = customRespawnSec ?? RESPAWN_TIME;
+  victim.eliminated = leash;
+  victim.respawnTimer = leash ? 0 : customRespawnSec ?? RESPAWN_TIME;
   victim.deaths += 1;
   victim.bountyStreak = 0;
+  victim.streak = victim.combo = victim.comboTimer = 0;
+  victim.supersonic = victim.boosting = false;
+  victim.supersonicTimer = 0;
   victim.vx *= 0.25;
   victim.vy *= 0.25;
   victim.orbitMissiles = [];
@@ -882,12 +944,21 @@ function wreckCar(
   const killerId =
     directKillerId && directKillerId !== victim.id && directKillerId !== 'boss'
       ? directKillerId
-      : state.time - victim.lastDamageTime <= 4.0
+      : cause !== 'TRAIN TAKEDOWN' && state.time - victim.lastDamageTime <= 4.0
         ? victim.lastDamagedBy
         : null;
 
   const killer = findCar(state, killerId);
   if (killer) {
+    if (state.cars.every(c => c.kills === 0)) announce(state, ctx, 'FIRST BLOOD', killer, victim);
+    killer.combo = killer.comboTimer > 0 ? killer.combo + 1 : 1;
+    killer.comboTimer = 4;
+    killer.streak++;
+    if (killer.combo === 2) announce(state, ctx, 'DOUBLE WRECK', killer, victim);
+    if (killer.combo === 3) announce(state, ctx, 'TRIPLE WRECK', killer, victim);
+    if (killer.streak === 4) announce(state, ctx, 'RAMPAGE', killer, victim);
+    if (shutdown) announce(state, ctx, 'SHUTDOWN', killer, victim);
+    if (cause === 'TRAIN TAKEDOWN' || cause === 'SLAG TRAP') announce(state, ctx, cause, killer, victim);
     killer.kills += 1;
     killer.bountyStreak += 1;
     let pts = POINTS_KILL;
@@ -911,7 +982,7 @@ function wreckCar(
       killer.hp = Math.min(killer.maxHp, killer.hp + 15);
     }
 
-    killer.score += pts;
+    if (!leash) killer.score += pts;
 
     // Track Nemesis rivalry (2+ kills by same rival -> becomes victim's Nemesis)
     victim.killedByCounts[killer.id] = (victim.killedByCounts[killer.id] ?? 0) + 1;
@@ -920,7 +991,8 @@ function wreckCar(
     }
 
     const tag = isBounty ? ' BOUNTY!' : isNemesis ? ' REVENGE!' : '';
-    pushFeed(state, ctx, `${killer.name} wrecked ${victim.name}${tag} (+${pts})`, killer.color);
+    const reward = leash ? '' : ` (+${pts})`;
+    pushFeed(state, ctx, `${killer.name} wrecked ${victim.name}${tag}${reward}`, killer.color);
     if (isBounty) setTaunt(killer, 'BOUNTY!', 1.8);
   } else {
     pushFeed(state, ctx, `${victim.name} wrecked!`, victim.color);
@@ -929,7 +1001,7 @@ function wreckCar(
   for (const [attId, t] of Object.entries(victim.recentAttackers)) {
     if (attId !== killerId && attId !== victim.id && state.time - t <= 3.5) {
       const assister = findCar(state, attId);
-      if (assister) assister.score += POINTS_ASSIST;
+      if (assister && !leash) assister.score += POINTS_ASSIST;
     }
   }
   victim.recentAttackers = {};
@@ -937,7 +1009,7 @@ function wreckCar(
   pushEvent(state, ctx, 'wreck', victim.x, victim.y, {
     actorId: killerId ?? undefined,
     targetId: victim.id,
-    label: killer ? `${killer.name} +${POINTS_KILL}` : 'WRECKED',
+    label: cause ?? (killer && !leash ? `${killer.name} +${POINTS_KILL}` : 'WRECKED'),
   });
   pushEvent(state, ctx, 'explosion', victim.x, victim.y, { value: 110 });
   igniteOilNear(state, ctx, victim.x, victim.y, 110, killerId);
@@ -973,6 +1045,48 @@ function wreckCar(
   }
 }
 
+function placeBehindPack(state: GameState, car: CarState, track: TrackDefinition): void {
+  const pack = state.cars.filter(c => c.alive && !c.eliminated).map(c => c.raceProgress).sort((a, b) => a - b);
+  // Use the upper median, with a limit on how far a split pack can pull us back.
+  const anchor = pack.length ? Math.max(pack[Math.floor(pack.length / 2)], pack[pack.length - 1] - 320) : car.raceProgress;
+  const target = anchor - (pack.length ? 240 : 0);
+  const ball = track.pendulum && evaluatePendulum(track.pendulum, state.time);
+  const unsafe = (x: number, y: number) =>
+    state.cars.some(c => c.alive && Math.hypot(c.x - x, c.y - y) < 50) ||
+    state.props.some(p => p.active && Math.hypot(p.x - x, p.y - y) < p.radius + 26) ||
+    state.pickups.some(p => p.active && Math.hypot(p.x - x, p.y - y) < 42) ||
+    track.hazardSwitches.some(sw => Math.hypot(sw.x - x, sw.y - y) < sw.radius + 22) ||
+    state.mines.some(m => Math.hypot(m.x - x, m.y - y) < MINE_TRIGGER_RADIUS + 24) ||
+    state.debris.some(d => d.active && Math.hypot(d.x - x, d.y - y) < d.radius + 24) ||
+    state.surfaceZones.some(z => z.kind !== 'slag_crust' && touchesZone(z, x, y, 24)) ||
+    (track.drawbridge && Math.hypot(track.drawbridge.x - x, track.drawbridge.y - y) < 135) ||
+    (track.trainCrossing && Math.hypot(track.trainCrossing.x - x, track.trainCrossing.y - y) < 85) ||
+    (ball && Math.hypot(ball.x - x, ball.y - y) < 75);
+
+  for (const offset of [0, -55, 55, -110, 110, -165, 165, -220, -275]) {
+    const s = sampleSplineAtDistance(track, target + offset);
+    for (const lateral of [0, -55, 55]) {
+      const x = s.x + s.nx * lateral;
+      const y = s.y + s.ny * lateral;
+      if (unsafe(x, y) && offset !== -275) continue;
+      car.x = x;
+      car.y = y;
+      car.angle = Math.atan2(s.ty, s.tx);
+      car.splineDist = s.dist;
+      car.raceProgress = target + offset;
+      // Skip gates behind the spawn without awarding points or letting a car reclaim old gates.
+      const count = track.checkpoints.length;
+      const passed = Math.floor(car.raceProgress / track.totalLength * count) + 1;
+      if (passed > car.totalCheckpoints) {
+        car.totalCheckpoints = passed;
+        car.nextCheckpoint = passed % count;
+        car.lap = Math.floor((passed - 1) / count) + 1;
+      }
+      return;
+    }
+  }
+}
+
 function respawnCar(state: GameState, car: CarState, track: TrackDefinition): void {
   const spec = CAR_CLASSES[car.carClass];
   if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
@@ -982,6 +1096,8 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
     car.y = spawn.y;
     car.angle = spawn.angle;
     car.splineDist = spawn.splineDist;
+  } else if (state.config.mode === 'race') {
+    placeBehindPack(state, car, track);
   } else {
     const prevCpIdx =
       (car.nextCheckpoint - 1 + track.checkpoints.length) % track.checkpoints.length;
@@ -999,7 +1115,7 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
   car.speed = 0;
   car.hp = state.suddenDeath ? 1 : spec.maxHp;
   car.maxHp = spec.maxHp;
-  car.nitro = Math.max(car.nitro, 45);
+  car.nitro = state.config.mode === 'race' ? 65 : Math.max(car.nitro, 45);
   car.repairing = false;
   car.stillTimer = 0;
   car.repairBlockTimer = 0;
@@ -1008,58 +1124,51 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
   car.burnTimer = 0;
   car.alive = true;
   car.respawnTimer = 0;
-  car.shieldTimer = SPAWN_SHIELD_TIME;
+  car.shieldTimer = state.config.mode === 'race' ? 2 : SPAWN_SHIELD_TIME;
+  car.shortcutId = null;
+  car.drafting = false;
+  car.lastRamTime = car.lastDamageTime = -99;
+  car.lastRammedBy = null;
+  car.hitFlashTimer = 0;
   car.mgLockTime = 0;
   car.mgTargetId = null;
   car.lastDamagedBy = null;
   car.recentAttackers = {};
 }
 
-function fireMachineGun(state: GameState, ctx: SimContext, car: CarState): void {
-  car.mgCooldown = state.overdriveActive ? MG_COOLDOWN * 0.85 : MG_COOLDOWN;
+function firePrimary(state: GameState, ctx: SimContext, car: CarState): void {
+  const flak = car.carClass === 'heavy';
+  car.mgCooldown = flak ? FLAK_COOLDOWN : MG_COOLDOWN * (state.overdriveActive ? 0.85 : 1);
   car.mgBarrelSide = -car.mgBarrelSide;
-
-  // If Interceptor is drifting with a locked off-axis target, aim directly toward target!
-  let baseAngle = car.angle;
-  const spec = CAR_CLASSES[car.carClass];
-  if (spec.driftMgWide && car.drifting && car.mgTargetId) {
-    const tgt = findCar(state, car.mgTargetId);
-    if (tgt && tgt.alive) {
-      baseAngle = Math.atan2(tgt.y - car.y, tgt.x - car.x);
-    }
-  } else if (state.config.mode === 'boss_raid' && state.boss?.alive) {
-    const dx = state.boss.x - car.x;
-    const dy = state.boss.y - car.y;
-    const d = Math.hypot(dx, dy);
-    if (d < MG_RANGE + 80) {
-      const a = Math.atan2(dy, dx);
-      if (Math.abs(normalizeAngle(a - car.angle)) <= (spec.driftMgWide && car.drifting ? MG_DRIFT_CONE_RAD : MG_CONE_RAD + 0.14)) {
-        baseAngle = a;
-      }
-    }
-  }
-
-  const spread = (nextRand(ctx) - 0.5) * 0.036;
-  const fireAngle = baseAngle + spread;
   const fx = Math.cos(car.angle);
   const fy = Math.sin(car.angle);
-  const rx = -fy;
-  const ry = fx;
+  const barrel = flak ? 0 : car.mgBarrelSide * 6;
+  const startX = car.x + fx * 24 - fy * barrel;
+  const startY = car.y + fy * 24 + fx * barrel;
 
-  const startX = car.x + fx * 24 + rx * (car.mgBarrelSide * 6);
-  const startY = car.y + fy * 24 + ry * (car.mgBarrelSide * 6);
+  let aim = car.angle;
+  const target = car.mgTargetId === 'boss' ? state.boss : findCar(state, car.mgTargetId);
+  if (target?.alive) {
+    const dx = target.x - startX;
+    const dy = target.y - startY;
+    const lead = Math.min(0.28, Math.hypot(dx, dy) / MG_BULLET_SPEED);
+    const predicted = Math.atan2(dy + (target.vy - car.vy * 0.25) * lead, dx + (target.vx - car.vx * 0.25) * lead);
+    const assist = CAR_CLASSES[car.carClass].driftMgWide && car.drifting ? 1 : 0.93;
+    aim += normalizeAngle(predicted - aim) * assist;
+  }
 
-  state.bullets.push({
-    id: ctx.nextEntityId++,
-    ownerId: car.id,
-    x: startX,
-    y: startY,
-    vx: Math.cos(fireAngle) * MG_BULLET_SPEED + car.vx * 0.25,
-    vy: Math.sin(fireAngle) * MG_BULLET_SPEED + car.vy * 0.25,
-    ttl: MG_BULLET_TTL,
-  });
-
-  pushEvent(state, ctx, 'mg_fire', startX, startY, { actorId: car.id });
+  const pellets = flak ? 5 : 1;
+  for (let i = 0; i < pellets; i++) {
+    const angle = aim + (flak ? (i - 2) * 0.115 : 0) + (nextRand(ctx) - 0.5) * 0.036;
+    state.bullets.push({
+      id: ctx.nextEntityId++, ownerId: car.id, x: startX, y: startY,
+      vx: Math.cos(angle) * MG_BULLET_SPEED + car.vx * 0.25,
+      vy: Math.sin(angle) * MG_BULLET_SPEED + car.vy * 0.25,
+      ttl: flak ? FLAK_RANGE / MG_BULLET_SPEED : MG_BULLET_TTL,
+      flak: flak || undefined,
+    });
+  }
+  pushEvent(state, ctx, 'mg_fire', startX, startY, { actorId: car.id, label: flak ? 'FLAK' : undefined });
 }
 
 function fireSpecialWeapon(state: GameState, ctx: SimContext, car: CarState): void {
@@ -1393,6 +1502,11 @@ function damageBoss(
   }
 }
 
+function unwrapProgress(car: CarState, track: TrackDefinition): number {
+  const turn = Math.round((car.raceProgress - car.splineDist) / track.totalLength);
+  return car.splineDist + turn * track.totalLength;
+}
+
 export function stepSingleCarMovement(
   car: CarState,
   input: PlayerInput,
@@ -1437,11 +1551,12 @@ export function stepSingleCarMovement(
   // Check active ground surface zones (oil, water, electrified water) + shallow river fords!
   let onOil = false;
   let onWater = false;
+  let onCrust = false;
   if (car.z <= 12) {
     for (const z of surfaceZones) {
-      const d = Math.hypot(car.x - z.x, car.y - z.y);
-      if (d <= z.radius + spec.radius * 0.5) {
+      if (touchesZone(z, car.x, car.y, spec.radius * 0.5)) {
         if (z.kind === 'oil') onOil = true;
+        if (z.kind === 'slag_crust') onCrust = true;
         if (z.kind === 'water' || z.kind === 'electrified_water') onWater = true;
       }
     }
@@ -1471,8 +1586,8 @@ export function stepSingleCarMovement(
   }
 
   const hpRatio = clamp(car.hp / Math.max(1, car.maxHp), 0, 1);
-  const damageSpeedFactor = 0.62 + 0.38 * hpRatio;
-  const damageAccelFactor = 0.68 + 0.32 * hpRatio;
+  const damageSpeedFactor = 0.88 + 0.12 * hpRatio;
+  const damageAccelFactor = 0.90 + 0.10 * hpRatio;
   const offRoadFactor = car.offRoad ? 0.85 : 1.0;
 
   // Modifiers from slipstream, slingshot, punctures, EMP, water, Bomb Tag, Crown, Karussell
@@ -1485,6 +1600,7 @@ export function stepSingleCarMovement(
   if (car.punctureTimer > 0) speedMod *= 0.75;
   if (car.empSlowTimer > 0) speedMod *= 0.78;
   if (onWater) speedMod *= 0.9;
+  if (onCrust) speedMod *= 1.12;
 
   const baseMax = wantsBoost ? 455 : 325;
   const maxSpeed = baseMax * spec.speedMult * damageSpeedFactor * offRoadFactor * speedMod;
@@ -1550,6 +1666,7 @@ export function stepSingleCarMovement(
   const sharpCorner = Math.abs(steer) > 0.7 && forwardSpeed > 215 && car.z <= 1;
   let lateralGrip = car.z > 2 ? 0.8 : sharpCorner ? 5.6 : car.offRoad ? 6.8 : 10.5;
   if (car.inKarussell) lateralGrip *= 1.25;
+  if (onCrust) lateralGrip *= 1.2;
   if (weather === 'rain' && car.z <= 1) lateralGrip *= 0.88;
   if (onOil && car.z <= 1) lateralGrip *= 0.65;
 
@@ -1563,6 +1680,18 @@ export function stepSingleCarMovement(
 
   car.vx = fx * forwardSpeed + rx * lateralSpeed;
   car.vy = fy * forwardSpeed + ry * lateralSpeed;
+
+  const belt = track.conveyor;
+  if (belt && car.z <= 1) {
+    const dx = car.x - belt.x;
+    const dy = car.y - belt.y;
+    const cos = Math.cos(belt.angle);
+    const sin = Math.sin(belt.angle);
+    if (Math.abs(dx * cos + dy * sin) <= belt.length / 2 && Math.abs(dy * cos - dx * sin) <= belt.width / 2) {
+      car.vx -= sin * belt.push * dt;
+      car.vy += cos * belt.push * dt;
+    }
+  }
 
   // Karussell banked inner bowl centripetal pull toward apex!
   if (car.inKarussell) {
@@ -1669,7 +1798,20 @@ export function stepSingleCarMovement(
 
   car.x = clamp(car.x, 40, track.worldWidth - 40);
   car.y = clamp(car.y, 40, track.worldHeight - 40);
-  car.splineDist = advanceTrackDistance(track, car.x, car.y, car.splineDist);
+  // Project onto the cut itself while driving through it. The nearest main-road
+  // sample can jump to the opposite side of a hairpin halfway along the lane.
+  const cut = queryShortcutLane(track.shortcuts, car.x, car.y);
+  const entering = cut && cut.fraction > 0.025 && cut.fraction < 0.14 &&
+    car.vx * cut.tx + car.vy * cut.ty > car.speed * 0.55;
+  if (cut && cut.dist <= cut.lane.halfWidth + 14 && cut.fraction < 0.99 &&
+      (car.shortcutId === cut.lane.id || entering)) {
+    car.shortcutId = cut.lane.id;
+    car.splineDist = cut.lane.entryDist + cut.fraction * (cut.lane.exitDist - cut.lane.entryDist);
+  } else {
+    car.shortcutId = null;
+    car.splineDist = advanceTrackDistance(track, car.x, car.y, car.splineDist);
+  }
+  car.raceProgress = unwrapProgress(car, track);
 
   return { hitWallSpeed, hitBoostPad, hitRamp };
 }
@@ -1936,6 +2078,36 @@ function stepBossRaid(state: GameState, ctx: SimContext, track: TrackDefinition,
   return !boss.alive;
 }
 
+function stepLeashMode(state: GameState, ctx: SimContext): void {
+  const racers = state.cars.filter(c => c.alive && !c.eliminated);
+  const leader = Math.max(...racers.map(c => c.raceProgress));
+  for (const car of racers) {
+    if (leader - car.raceProgress <= LEASH_DISTANCE) continue;
+    car.eliminated = true;
+    car.alive = false;
+    car.deaths++;
+    car.supersonic = car.boosting = false;
+    car.orbitMissiles = [];
+    pushEvent(state, ctx, 'explosion', car.x, car.y, { targetId: car.id, value: 100, label: 'OUT OF RANGE!' });
+    pushFeed(state, ctx, `${car.name} fell behind!`, car.color);
+  }
+  const survivors = racers.filter(c => c.alive);
+  if (state.cars.length < 2 || survivors.length > 1) return;
+  const winner = survivors[0];
+  if (winner) {
+    winner.score += 100;
+    winner.roundWins++;
+    announce(state, ctx, 'ROUND WIN', winner);
+    pushFeed(state, ctx, `${winner.name} won Round ${state.arenaRound}! (+100)`, winner.color);
+    if (winner.roundWins >= LEASH_ROUNDS_TO_WIN) {
+      finishMatch(state);
+      state.winnerId = winner.id;
+      return;
+    }
+  }
+  state.arenaRoundTimer = 2;
+}
+
 function stepSumoMode(state: GameState, ctx: SimContext, track: TrackDefinition, dt: number): boolean {
   const center = track.arenaCenter ?? { x: track.worldWidth * 0.5, y: track.worldHeight * 0.5 };
   const baseR = track.arenaBaseRadius ?? 640;
@@ -2103,6 +2275,75 @@ function stepCrownMode(state: GameState, ctx: SimContext, track: TrackDefinition
   }
 }
 
+function stepCheckpoints(state: GameState, ctx: SimContext, car: CarState, track: TrackDefinition): void {
+  const cut = car.shortcutId !== null ? queryShortcutLane(track.shortcuts, car.x, car.y) : null;
+  // A cut only counts after passing its barricade in the direction of the exit.
+  const gates = cut && state.props.filter(p => p.shortcutId === cut.lane.id);
+  const tookCut = cut && gates && cut.fraction >= 0.8 && car.vx * cut.tx + car.vy * cut.ty > 0 &&
+    (gates.length === 0 || gates.some(p => !p.active));
+  for (let i = 0; i < track.checkpoints.length; i++) {
+    const cp = track.checkpoints[car.nextCheckpoint];
+    const skipped = tookCut && cp.splineDist > cut.lane.entryDist && cp.splineDist < cut.lane.exitDist;
+    const forward = car.vx * cp.tx + car.vy * cp.ty > -40;
+    const touching = Math.hypot(car.x - cp.x, car.y - cp.y) <= cp.halfWidth + CAR_CLASSES[car.carClass].radius;
+    if (!skipped && !(forward && touching)) break;
+
+    const completedLap = cp.index === 0 && car.totalCheckpoints > 0;
+    car.totalCheckpoints++;
+    car.nextCheckpoint = (cp.index + 1) % track.checkpoints.length;
+    if (state.config.mode === 'race') {
+      const claimKey = `${car.lap}:${cp.index}`;
+      const isFirst = !state.checkpointFirstLapClaimed[claimKey];
+      state.checkpointFirstLapClaimed[claimKey] = true;
+      const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
+      car.score += pts;
+      car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
+      pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
+        actorId: car.id, value: pts, label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
+      });
+      if (completedLap) {
+        car.score += POINTS_LAP;
+        pushEvent(state, ctx, 'lap', car.x, car.y, {
+          actorId: car.id, value: POINTS_LAP, label: `LAP ${car.lap + 1} +${POINTS_LAP}`,
+        });
+        pushFeed(state, ctx, `${car.name} finished Lap ${car.lap} (+${POINTS_LAP})`, car.color);
+      }
+    }
+    if (completedLap) car.lap++;
+    if (!skipped) break;
+  }
+}
+
+function tryDemo(state: GameState, ctx: SimContext, attacker: CarState, victim: CarState, nx: number, ny: number): boolean {
+  if (!attacker.supersonic || victim.supersonic || victim.shieldTimer > 0 || attacker.demoCooldown > 0 ||
+      attacker.vx * nx + attacker.vy * ny <= 0 || state.config.mode === 'boss_raid' || state.config.mode === 'sumo') {
+    return false;
+  }
+  attacker.demoCooldown = 3.5;
+  attacker.supersonicTimer = 0;
+  attacker.supersonic = false;
+  applyDamage(state, ctx, victim, victim.carClass === 'heavy' ? 60 : victim.hp,
+    attacker.id, nx * 420, ny * 420, true, 'SUPERSONIC DEMO');
+  pushEvent(state, ctx, 'supersonic_demo', victim.x, victim.y, {
+    actorId: attacker.id, targetId: victim.id, label: 'SUPERSONIC DEMO',
+  });
+  announce(state, ctx, 'SUPERSONIC DEMO', attacker, victim);
+  return true;
+}
+
+function tryScythes(state: GameState, ctx: SimContext, attacker: CarState, victim: CarState, nx: number, ny: number): boolean {
+  if (!CAR_CLASSES[attacker.carClass].wheelScythes || victim.shieldTimer > 0 || !attacker.alive ||
+      state.config.mode === 'boss_raid' || Math.abs(-nx * Math.sin(attacker.angle) + ny * Math.cos(attacker.angle)) <= 0.55 ||
+      (victim.lastRammedBy === attacker.id && state.time - victim.lastRamTime < 0.4)) return false;
+  victim.orbitMissiles.pop();
+  attacker.stats.meleeHits++;
+  applyDamage(state, ctx, victim, 24, attacker.id, nx * 230, ny * 230, true);
+  pushEvent(state, ctx, 'scythe_grind', (attacker.x + victim.x) / 2, (attacker.y + victim.y) / 2, {
+    actorId: attacker.id, targetId: victim.id, value: 24, label: 'SHRED!',
+  });
+  return true;
+}
+
 export function stepSimulation(
   state: GameState,
   inputs: Map<string, PlayerInput>,
@@ -2139,6 +2380,16 @@ export function stepSimulation(
 
   // Active racing / battle phase
   state.phaseTimer -= dt;
+  if (state.config.mode === 'leash' && state.arenaRoundTimer > 0) {
+    if (state.phaseTimer <= 0) return finishMatch(state);
+    state.arenaRoundTimer = Math.max(0, state.arenaRoundTimer - dt);
+    if (state.arenaRoundTimer <= 1e-8) {
+      state.arenaRoundTimer = 0;
+      state.arenaRound++;
+      resetGrid(state, ctx, track, 'round');
+    }
+    return;
+  }
 
   // Dynamic weather transitions
   if (state.config.weather === 'dynamic') {
@@ -2179,7 +2430,7 @@ export function stepSimulation(
   }
 
   // Update Most-Wanted Bounty leader (in non-coop modes)
-  if (state.config.mode !== 'boss_raid') {
+  if (state.config.mode !== 'boss_raid' && state.config.mode !== 'leash') {
     let leader: CarState | null = null;
     for (const c of state.cars) {
       if (!leader || c.score > leader.score) leader = c;
@@ -2191,7 +2442,7 @@ export function stepSimulation(
 
   // Periodic Parachuting Supply Drops!
   ctx.supplyDropCooldown -= dt;
-  if (ctx.supplyDropCooldown <= 0 && state.supplyDrops.length < 1 && state.config.mode !== 'sumo') {
+  if (ctx.supplyDropCooldown <= 0 && state.supplyDrops.length < 1 && state.config.mode !== 'sumo' && state.config.mode !== 'leash') {
     ctx.supplyDropCooldown = state.overdriveActive ? 22 : 34;
     const s = sampleSplineAtDistance(track, nextRand(ctx) * track.totalLength);
     state.supplyDrops.push({
@@ -2207,31 +2458,30 @@ export function stepSimulation(
     pushFeed(state, ctx, 'GOLD SUPPLY DROP incoming! Smash it for loot!', '#ffd60a');
   }
 
-  // Deterministic Train Crossing & Drawbridge audio warnings
-  const trainEval = track.trainCrossing ? evaluateTrainCrossing(track.trainCrossing, state.time) : null;
-  if (track.trainCrossing && trainEval) {
-    const cycleIdx = Math.floor(state.time / track.trainCrossing.periodSec);
-    if (trainEval.phase === 'warning' && cycleIdx !== ctx.lastTrainCycle) {
-      ctx.lastTrainCycle = cycleIdx;
-      pushEvent(state, ctx, 'train_horn', track.trainCrossing.x, track.trainCrossing.y, {
-        label: 'TRAIN APPROACHING!',
-      });
-    }
-  }
-
-  const bridgeEval = track.drawbridge ? evaluateDrawbridge(track.drawbridge, state.time) : null;
-  if (track.drawbridge && bridgeEval) {
-    const cycleIdx = Math.floor(state.time / track.drawbridge.periodSec);
-    if (bridgeEval.phase === 'warning' && cycleIdx !== ctx.lastBridgeCycle) {
-      ctx.lastBridgeCycle = cycleIdx;
-      pushEvent(state, ctx, 'drawbridge_alarm', track.drawbridge.x, track.drawbridge.y, {
-        label: 'BRIDGE OPENING!',
-      });
+  stepHazardSwitches(state, ctx, track, dt);
+  const trainSwitch = state.hazardSwitches.find(s => s.kind === 'train_trigger');
+  const bridgeSwitch = state.hazardSwitches.find(s => s.kind === 'drawbridge_trigger');
+  const trainEval = track.trainCrossing && evaluateTrainCrossing(track.trainCrossing, state.time, trainSwitch);
+  const bridgeEval = track.drawbridge && evaluateDrawbridge(track.drawbridge, state.time, bridgeSwitch);
+  const ball = track.pendulum && evaluatePendulum(track.pendulum, state.time);
+  const raceMode = state.config.mode === 'race' || state.config.mode === 'leash';
+  let leadProgress = -Infinity;
+  if (raceMode && !track.isArena) {
+    for (const car of state.cars) {
+      if (!car.alive || car.eliminated) continue;
+      car.raceProgress = unwrapProgress(car, track);
+      leadProgress = Math.max(leadProgress, car.raceProgress);
     }
   }
 
   // 1. Update cars
   for (const car of state.cars) {
+    car.comboTimer = Math.max(0, car.comboTimer - dt);
+    if (car.comboTimer === 0) car.combo = 0;
+    car.hitFlashTimer = Math.max(0, car.hitFlashTimer - dt);
+    car.lungeCooldown = Math.max(0, car.lungeCooldown - dt);
+    car.demoCooldown = Math.max(0, car.demoCooldown - dt);
+    car.pendulumHitCooldown = Math.max(0, car.pendulumHitCooldown - dt);
     if (car.shieldTimer > 0) car.shieldTimer = Math.max(0, car.shieldTimer - dt);
     if (car.mgCooldown > 0) car.mgCooldown = Math.max(0, car.mgCooldown - dt);
     if (car.repairBlockTimer > 0) car.repairBlockTimer = Math.max(0, car.repairBlockTimer - dt);
@@ -2249,7 +2499,7 @@ export function stepSimulation(
     if (!car.alive) {
       car.repairing = false;
       car.stillTimer = 0;
-      if (state.config.mode !== 'sumo') {
+      if (state.config.mode !== 'sumo' && state.config.mode !== 'leash') {
         car.respawnTimer -= dt;
         if (car.respawnTimer <= 0) {
           respawnCar(state, car, track);
@@ -2317,9 +2567,20 @@ export function stepSimulation(
     }
 
     // Slasher Bike Boost Lunge!
-    if (boostPressed && spec.sideMelee && car.nitro >= 14 && car.z <= 2) {
+    const lunging = boostPressed && spec.sideMelee && car.nitro >= 14 && car.z <= 2 && car.lungeCooldown <= 0;
+    if (lunging) {
+      car.nitro -= 14;
+      car.lungeCooldown = 0.9;
       car.vx += Math.cos(car.angle) * 145;
       car.vy += Math.sin(car.angle) * 145;
+      const scale = Math.min(1, 500 / Math.hypot(car.vx, car.vy));
+      car.vx *= scale;
+      car.vy *= scale;
+    }
+
+    // Trailblazer Slipstream only replenishes nitro. The driver chooses when to spend it.
+    if (leadProgress - car.raceProgress > 320) {
+      car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 16 * dt);
     }
 
     // Slipstream & Slingshot Draft check!
@@ -2364,6 +2625,16 @@ export function stepSimulation(
         ? stepSumoCarMovement(car, input, track, dt, state.weather, state.surfaceZones)
         : stepSingleCarMovement(car, input, track, dt, state.weather, state.surfaceZones);
 
+    if (lunging && Math.hypot(car.vx, car.vy) > 500) {
+      const scale = 500 / Math.hypot(car.vx, car.vy);
+      car.vx *= scale;
+      car.vy *= scale;
+      car.speed = 500;
+    }
+    car.supersonicTimer = car.boosting && Math.hypot(car.vx, car.vy) > 425 && car.demoCooldown <= 0
+      ? Math.min(0.38, car.supersonicTimer + dt) : 0;
+    car.supersonic = car.supersonicTimer >= 0.38;
+    if (car.z <= 12) triggerSwitch(state, ctx, track, car.x, car.y, car.id, spec.radius);
     if (car.z > 2) car.stats.airTime += dt;
     if (hitRamp) {
       pushEvent(state, ctx, 'jump', car.x, car.y, { actorId: car.id });
@@ -2372,7 +2643,11 @@ export function stepSimulation(
     if (hitBoostPad && state.tick % 10 === 0) {
       pushEvent(state, ctx, 'boost_pad', car.x, car.y, { actorId: car.id });
     }
-    if (hitWallSpeed > 220) {
+    if (hitWallSpeed > 140 && car.lastRammedBy && state.time - car.lastRamTime <= 0.6) {
+      car.stats.wallHits++;
+      applyDamage(state, ctx, car, 28, car.lastRammedBy, 0, 0, false, 'SLAMMED');
+      if (!car.alive) continue;
+    } else if (hitWallSpeed > 220) {
       car.stats.wallHits += 1;
       pushEvent(state, ctx, 'hit', car.x, car.y, { targetId: car.id, value: 4 });
     }
@@ -2380,6 +2655,18 @@ export function stepSimulation(
     // Nitro flame ignites Oil Slicks behind your car!
     if (car.boosting && car.z <= 12) {
       igniteOilNear(state, ctx, car.x - Math.cos(car.angle) * 26, car.y - Math.sin(car.angle) * 26, 26, car.id);
+    }
+
+    if (ball && track.pendulum && car.z < 32 && car.pendulumHitCooldown <= 0 && car.shieldTimer <= 0) {
+      const dx = car.x - ball.x;
+      const dy = car.y - ball.y;
+      const d = Math.hypot(dx, dy);
+      if (d <= track.pendulum.radius + spec.radius) {
+        car.pendulumHitCooldown = 0.65;
+        applyDamage(state, ctx, car, 38, null,
+          ball.vx * 1.4 + dx / (d || 1) * 180, ball.vy * 1.4 + dy / (d || 1) * 180);
+        if (!car.alive) continue;
+      }
     }
 
     // Freight Train Crossing collision!
@@ -2407,7 +2694,10 @@ export function stepSimulation(
           // Hit by freight train! Huge shove along rails + wreck!
           const rvx = Math.cos(tc.railAngle) * 480;
           const rvy = Math.sin(tc.railAngle) * 480;
-          applyDamage(state, ctx, car, 120, null, rvx, rvy);
+          const rammer = state.time - car.lastRamTime <= 3 ? car.lastRammedBy : null;
+          const owner = rammer ?? trainSwitch?.triggeredBy ?? null;
+          applyDamage(state, ctx, car, 120, owner, rvx, rvy, false, 'TRAIN TAKEDOWN');
+          if (!car.alive) continue;
         }
       }
     }
@@ -2429,10 +2719,10 @@ export function stepSimulation(
           car.vz = clamp(car.speed * 0.72, 170, 265);
           car.z = 2;
           pushEvent(state, ctx, 'jump', car.x, car.y, { actorId: car.id, label: 'BRIDGE LAUNCH!' });
-        } else if (bridgeEval.gapDeadly) {
+        } else if (bridgeEval.gapDeadly && car.shieldTimer <= 0) {
           // Splash into gorge water! Fast recovery respawn (0.95s) so it's dramatic, never cruel
           pushEvent(state, ctx, 'water_splash', car.x, car.y, { targetId: car.id, label: 'SPLASH!' });
-          wreckCar(state, ctx, car, null, SPLASH_RESPAWN_TIME);
+          wreckCar(state, ctx, car, bridgeSwitch?.triggeredBy ?? null, SPLASH_RESPAWN_TIME);
           continue;
         }
       }
@@ -2463,44 +2753,10 @@ export function stepSimulation(
       car.repairing = false;
     }
 
-    // Checkpoints & Lap Scoring (in Race mode)
-    if (state.config.mode === 'race') {
-      const cp = track.checkpoints[car.nextCheckpoint];
-      const cpDist = Math.hypot(car.x - cp.x, car.y - cp.y);
-      if (cpDist <= cp.halfWidth) {
-        const claimKey = `${car.lap}:${cp.index}`;
-        const isFirst = !state.checkpointFirstLapClaimed[claimKey];
-        state.checkpointFirstLapClaimed[claimKey] = true;
-
-        const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
-        car.score += pts;
-        car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
-        car.totalCheckpoints += 1;
-
-        const completedLap = car.nextCheckpoint === 0 && car.totalCheckpoints > 1;
-        car.nextCheckpoint = (car.nextCheckpoint + 1) % track.checkpoints.length;
-
-        pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
-          actorId: car.id,
-          value: pts,
-          label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
-        });
-
-        if (completedLap) {
-          car.lap += 1;
-          car.score += POINTS_LAP;
-          pushEvent(state, ctx, 'lap', car.x, car.y, {
-            actorId: car.id,
-            value: POINTS_LAP,
-            label: `LAP ${car.lap} +${POINTS_LAP}`,
-          });
-          pushFeed(state, ctx, `${car.name} finished Lap ${car.lap - 1} (+${POINTS_LAP})`, car.color);
-        }
-      }
-    }
+    if (raceMode) stepCheckpoints(state, ctx, car, track);
 
     // Slasher Bike automatic side bat/machete cleave!
-    if (spec.sideMelee && car.meleeCooldown <= 0 && car.z <= 20) {
+    if (spec.sideMelee && !car.supersonic && car.meleeCooldown <= 0 && car.z <= 20) {
       const rx = -Math.sin(car.angle);
       const ry = Math.cos(car.angle);
       for (const other of state.cars) {
@@ -2509,7 +2765,7 @@ export function stepSimulation(
         const dx = other.x - car.x;
         const dy = other.y - car.y;
         const d = Math.hypot(dx, dy);
-        if (d <= 56) {
+        if (d <= 56 && Math.abs(other.z - car.z) <= 20) {
           const sideDot = dx * rx + dy * ry;
           const sideSign = sideDot >= 0 ? 1 : -1;
           car.meleeCooldown = 0.72;
@@ -2517,8 +2773,7 @@ export function stepSimulation(
           car.meleeSwingSide = sideSign;
           car.stats.meleeHits += 1;
           car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
-          const dmg = car.boosting ? 22 : 16;
-          applyDamage(state, ctx, other, dmg, car.id, rx * sideSign * 260, ry * sideSign * 260);
+          applyDamage(state, ctx, other, 28, car.id, rx * sideSign * 390, ry * sideSign * 390);
           if (other.hasCrown) dropCrownFromCar(state, other);
           pushEvent(state, ctx, 'melee_cleave', other.x, other.y, {
             actorId: car.id,
@@ -2532,13 +2787,13 @@ export function stepSimulation(
 
     // Auto-MG Target Lock (checks if inside Steam cloud which breaks lock!)
     const inSteam = state.surfaceZones.some(
-      (z) => z.kind === 'steam' && Math.hypot(car.x - z.x, car.y - z.y) <= z.radius
+      (z) => z.kind === 'steam' && touchesZone(z, car.x, car.y)
     );
     const activeCone = spec.driftMgWide && car.drifting ? MG_DRIFT_CONE_RAD : MG_CONE_RAD;
     let bestTarget: CarState | null = null;
-    let bestTargetDist = MG_RANGE;
+    let bestTargetDist = car.carClass === 'heavy' ? FLAK_RANGE : MG_RANGE;
 
-    if (!inSteam && state.config.mode !== 'boss_raid' && state.config.mode !== 'bomb_tag') {
+    if (!inSteam && !spec.sideMelee && !spec.wheelScythes && state.config.mode !== 'boss_raid' && state.config.mode !== 'bomb_tag') {
       for (const other of state.cars) {
         if (other.id === car.id || !other.alive || other.shieldTimer > 0) continue;
         if (Math.abs(other.z - car.z) > 28) continue;
@@ -2595,7 +2850,7 @@ export function stepSimulation(
       const autoMgReady = car.mgLockTime >= MG_LOCK_DELAY && car.mgTargetId !== null;
       const manualMgReady = input.fire && car.weapon === null;
       if ((autoMgReady || manualMgReady) && car.mgCooldown <= 0) {
-        fireMachineGun(state, ctx, car);
+        firePrimary(state, ctx, car);
       }
     }
 
@@ -2675,6 +2930,7 @@ export function stepSimulation(
     const a = state.cars[i];
     if (!a.alive) continue;
     for (let j = i + 1; j < state.cars.length; j++) {
+      if (!a.alive) break;
       const b = state.cars[j];
       if (!b.alive) continue;
       if (Math.abs(a.z - b.z) > 22) continue;
@@ -2720,6 +2976,10 @@ export function stepSimulation(
         const rvx = b.vx - a.vx;
         const rvy = b.vy - a.vy;
         const velAlongNormal = rvx * nx + rvy * ny;
+        if (velAlongNormal < 0 && (tryDemo(state, ctx, a, b, nx, ny) || tryDemo(state, ctx, b, a, -nx, -ny))) continue;
+        const cutA = tryScythes(state, ctx, a, b, nx, ny);
+        const cutB = tryScythes(state, ctx, b, a, -nx, -ny);
+        if (cutA || cutB) continue;
         if (velAlongNormal < 0) {
           const bounce = state.config.mode === 'sumo' ? 0.85 : 0.55;
           const impulse = (-(1 + bounce) * velAlongNormal) / invSum;
@@ -2734,30 +2994,6 @@ export function stepSimulation(
           if (state.config.mode === 'crown' && impact > 110) {
             if (a.hasCrown && b.speed > 170) dropCrownFromCar(state, a);
             if (b.hasCrown && a.speed > 170) dropCrownFromCar(state, b);
-          }
-
-          // Ben-Hur Gladiator wheel scythes grind on lateral contact!
-          if (impact > 75 && state.config.mode !== 'boss_raid') {
-            const aSideDot = Math.abs(nx * -Math.sin(a.angle) + ny * Math.cos(a.angle));
-            const bSideDot = Math.abs(nx * -Math.sin(b.angle) + ny * Math.cos(b.angle));
-            if (specA.wheelScythes && aSideDot > 0.55) {
-              if (b.orbitMissiles.length > 0) b.orbitMissiles.pop();
-              applyDamage(state, ctx, b, 13, a.id, nx * 210, ny * 210, true);
-              pushEvent(state, ctx, 'scythe_grind', (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, {
-                actorId: a.id,
-                targetId: b.id,
-                label: 'SHRED!',
-              });
-            }
-            if (specB.wheelScythes && bSideDot > 0.55) {
-              if (a.orbitMissiles.length > 0) a.orbitMissiles.pop();
-              applyDamage(state, ctx, a, 13, b.id, -nx * 210, -ny * 210, true);
-              pushEvent(state, ctx, 'scythe_grind', (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, {
-                actorId: b.id,
-                targetId: a.id,
-                label: 'SHRED!',
-              });
-            }
           }
 
           // Standard & Deliverator Plow Ramming (with 0.6s pin immunity so zero wall stunlock!)
@@ -2787,19 +3023,30 @@ export function stepSimulation(
   // 2b. Unified Elemental SurfaceZones (Oil, Fire, Water, Electrified Water, Steam, Caltrops!)
   for (let i = state.surfaceZones.length - 1; i >= 0; i--) {
     const z = state.surfaceZones[i];
+    if (z.kind === 'slag') {
+      const water = state.surfaceZones.find(w => w.kind === 'water' && touchesZone(z, w.x, w.y, w.radius));
+      if (water) {
+        steamBlast(state, ctx, z, water.ownerId);
+        water.ttl = 0;
+      }
+    }
     const decayMult = z.kind === 'fire' && state.weather === 'rain' ? 2.0 : 1.0;
     z.ttl -= dt * decayMult;
-    if (z.ttl <= 0) {
+    if (z.ttl <= 1e-8 && z.kind !== 'slag') {
       state.surfaceZones.splice(i, 1);
       continue;
     }
 
     for (const car of state.cars) {
       if (!car.alive || car.z > 14) continue; // Jump ramps vault cleanly over ALL surface hazards!
-      const d = Math.hypot(car.x - z.x, car.y - z.y);
-      if (d > z.radius + CAR_CLASSES[car.carClass].radius * 0.55) continue;
+      if (!touchesZone(z, car.x, car.y, CAR_CLASSES[car.carClass].radius * 0.55)) continue;
 
-      if (z.kind === 'fire') {
+      if (z.kind === 'slag') {
+        car.burnTimer = 0.35;
+        if (state.tick % 12 === 0) {
+          applyDamage(state, ctx, car, 16 * 0.2, z.ownerId, 0, 0, false, 'SLAG TRAP');
+        }
+      } else if (z.kind === 'fire') {
         car.burnTimer = 0.35;
         if (state.tick % 12 === 0) {
           applyDamage(state, ctx, car, FIRE_DPS * 0.2, z.ownerId);
@@ -2819,6 +3066,10 @@ export function stepSimulation(
         state.surfaceZones.splice(i, 1);
         break;
       }
+    }
+    if (z.kind === 'slag' && z.ttl <= 1e-8) {
+      z.kind = 'slag_crust';
+      z.ttl = z.maxTtl = MATCH_DURATION_SEC + SUDDEN_DEATH_SEC;
     }
   }
 
@@ -2961,6 +3212,11 @@ export function stepSimulation(
       continue;
     }
 
+    if (hitSwitchOrCrust(state, ctx, track, b, 4)) {
+      state.bullets.splice(i, 1);
+      continue;
+    }
+    const damage = b.flak ? FLAK_DAMAGE : MG_DAMAGE;
     // Bullets ignite Oil Slicks!
     if (state.tick % 3 === 0) {
       igniteOilNear(state, ctx, b.x, b.y, 12, b.ownerId === 'boss' ? null : b.ownerId);
@@ -2971,7 +3227,7 @@ export function stepSimulation(
     for (const prop of state.props) {
       if (!prop.active) continue;
       if (Math.hypot(prop.x - b.x, prop.y - b.y) <= prop.radius + 5) {
-        damageProp(state, ctx, prop, MG_DAMAGE * 2.4, b.ownerId === 'boss' ? null : b.ownerId);
+        damageProp(state, ctx, prop, damage * 2.4, b.ownerId === 'boss' ? null : b.ownerId);
         hit = true;
         break;
       }
@@ -2984,7 +3240,7 @@ export function stepSimulation(
     // Hit Boss
     if (state.boss?.alive && b.ownerId !== 'boss') {
       if (Math.hypot(state.boss.x - b.x, state.boss.y - b.y) <= 50) {
-        damageBoss(state, ctx, MG_DAMAGE * 1.4, b.ownerId, b.x, b.y);
+        damageBoss(state, ctx, damage * 1.4, b.ownerId, b.x, b.y);
         state.bullets.splice(i, 1);
         continue;
       }
@@ -2994,7 +3250,8 @@ export function stepSimulation(
     for (const car of state.cars) {
       if (car.id === b.ownerId || !car.alive || car.z > 24) continue;
       if (Math.hypot(car.x - b.x, car.y - b.y) <= CAR_CLASSES[car.carClass].radius + 4) {
-        applyDamage(state, ctx, car, b.ownerId === 'boss' ? 7.5 : MG_DAMAGE, b.ownerId, b.vx * 0.015, b.vy * 0.015);
+        const shove = b.flak ? 0.085 : b.ownerId === 'boss' ? 0.015 : 0.045;
+        applyDamage(state, ctx, car, b.ownerId === 'boss' ? 7.5 : damage, b.ownerId, b.vx * shove, b.vy * shove);
         hit = true;
         break;
       }
@@ -3013,6 +3270,11 @@ export function stepSimulation(
     sb.ttl -= dt;
 
     if (sb.ttl <= 0) {
+      state.sawblades.splice(i, 1);
+      continue;
+    }
+
+    if (hitSwitchOrCrust(state, ctx, track, sb, RIPSAW_RADIUS)) {
       state.sawblades.splice(i, 1);
       continue;
     }
@@ -3116,7 +3378,8 @@ export function stepSimulation(
     m.splineDist = advanceTrackDistance(track, m.x, m.y, m.splineDist, 320);
 
     let exploded = false;
-    if (state.boss?.alive && Math.hypot(state.boss.x - m.x, state.boss.y - m.y) <= 58) {
+    if (hitSwitchOrCrust(state, ctx, track, m, 10) ||
+        (state.boss?.alive && Math.hypot(state.boss.x - m.x, state.boss.y - m.y) <= 58)) {
       detonateArea(state, ctx, m.x, m.y, MISSILE_BLAST_RADIUS, MISSILE_DAMAGE, MISSILE_KNOCKBACK, m.ownerId);
       exploded = true;
     }
@@ -3254,6 +3517,10 @@ export function stepSimulation(
     if (stepBossRaid(state, ctx, track, dt)) return;
   } else if (state.config.mode === 'sumo') {
     if (stepSumoMode(state, ctx, track, dt)) return;
+  } else if (state.config.mode === 'leash') {
+    stepLeashMode(state, ctx);
+    if (state.phaseTimer <= 0) finishMatch(state);
+    return;
   } else if (state.config.mode === 'bomb_tag') {
     stepBombTagMode(state, ctx, dt);
   } else if (state.config.mode === 'crown') {

@@ -266,7 +266,11 @@ export class PhoneHostEngine {
       this.state.config.mode = partial.mode;
       if (!partial.trackId && (partial.mode === 'sumo' || partial.mode === 'bomb_tag' || partial.mode === 'crown')) {
         this.state.config.trackId = 'thunderdome_arena';
-      } else if (!partial.trackId && partial.mode === 'race' && this.state.config.trackId === 'thunderdome_arena') {
+      } else if (
+        !partial.trackId &&
+        (partial.mode === 'race' || partial.mode === 'leash') &&
+        this.state.config.trackId === 'thunderdome_arena'
+      ) {
         this.state.config.trackId = 'amiga_circuit';
       }
     }

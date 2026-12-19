@@ -28,11 +28,19 @@ import {
   ROOF_MOD_ITEMS,
   saveGarageProfile,
 } from './cosmetics.js';
+import { GameFeelEngine } from './feel.js';
 import { InputController, SteerMode } from './input.js';
 import { NetworkClient } from './network.js';
 import { renderQrSvg } from './qr.js';
 import { isCameraQrScanSupported, QrCameraScanner } from './qrScanner.js';
 import { GameRenderer } from './renderer.js';
+import {
+  loadSavedStyle,
+  saveVisualStyle,
+  VISUAL_STYLE_LIST,
+  VISUAL_STYLES,
+  VisualStyleId,
+} from './themes.js';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -92,9 +100,11 @@ function bootstrap(): void {
   }
 
   const canvas = byId<HTMLCanvasElement>('game-canvas');
-  const renderer = new GameRenderer(canvas);
+  let selectedStyle: VisualStyleId = loadSavedStyle();
+  const renderer = new GameRenderer(canvas, selectedStyle);
   const camera = createCamera();
   const sound = new SoundEngine();
+  const feel = new GameFeelEngine();
   const scanner = new QrCameraScanner();
 
   // DOM refs
@@ -105,6 +115,11 @@ function bootstrap(): void {
 
   const connBadge = byId<HTMLElement>('conn-badge');
   const gamepadBadge = byId<HTMLElement>('gamepad-badge');
+  const stylePill = byId<HTMLElement>('style-pill');
+  const homeStyleLabel = byId<HTMLElement>('home-style-label');
+  const homeStyleStrip = byId<HTMLElement>('home-style-strip');
+  const styleDialog = byId<HTMLDialogElement>('style-dialog');
+  const styleModalGrid = byId<HTMLElement>('style-modal-grid');
   const garagePill = byId<HTMLElement>('garage-pill');
   const nameInput = byId<HTMLInputElement>('player-name-input');
   const classPicker = byId<HTMLElement>('class-picker');
@@ -220,7 +235,7 @@ function bootstrap(): void {
   const dlgTiltActions = byId<HTMLElement>('dlg-tilt-actions');
   const dlgControlsStatus = byId<HTMLElement>('dlg-controls-status');
 
-  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog]) {
+  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog, styleDialog]) {
     dlg.addEventListener('close', () => {
       dlg.returnValue = '';
       scanner.stop(hostScanVideo);
@@ -232,7 +247,16 @@ function bootstrap(): void {
 
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape') return;
-    if (pauseDialog.open || lanDialog.open || p2pDialog.open || controlsDialog.open || garageDialog.open) return;
+    if (
+      pauseDialog.open ||
+      lanDialog.open ||
+      p2pDialog.open ||
+      controlsDialog.open ||
+      garageDialog.open ||
+      styleDialog.open
+    ) {
+      return;
+    }
     const phase = net.latestState?.phase;
     if (phase === 'countdown' || phase === 'racing') {
       e.preventDefault();
@@ -324,6 +348,73 @@ function bootstrap(): void {
     });
   };
   syncGarageUI();
+
+  const applyVisualStyle = (styleId: VisualStyleId) => {
+    selectedStyle = styleId;
+    saveVisualStyle(styleId);
+    renderer.setStyle(styleId);
+    const spec = VISUAL_STYLES[styleId];
+    stylePill.textContent = `STYLE · ${spec.number} ${spec.shortLabel.toUpperCase()}`;
+    homeStyleLabel.textContent = `${spec.number} ${spec.label}`;
+    for (const el of homeStyleStrip.querySelectorAll<HTMLButtonElement>('[data-style-id]')) {
+      const active = el.dataset.styleId === styleId;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', String(active));
+    }
+    for (const el of styleModalGrid.querySelectorAll<HTMLButtonElement>('[data-style-id]')) {
+      const active = el.dataset.styleId === styleId;
+      el.classList.toggle('is-active', active);
+      el.setAttribute('aria-checked', String(active));
+    }
+  };
+
+  const buildStylePickers = () => {
+    homeStyleStrip.innerHTML = '';
+    styleModalGrid.innerHTML = '';
+    for (const spec of VISUAL_STYLE_LIST) {
+      const thumb = document.createElement('button');
+      thumb.type = 'button';
+      thumb.className = 'style-thumb';
+      thumb.dataset.styleId = spec.id;
+      thumb.setAttribute('role', 'radio');
+      thumb.title = `${spec.number} ${spec.label} — ${spec.tagline}`;
+      thumb.innerHTML = `<img src="${spec.previewUrl}" alt="${spec.label}" loading="lazy" /><span class="style-thumb-label">${spec.shortLabel}</span>`;
+      thumb.addEventListener('click', () => {
+        sound.unlock();
+        applyVisualStyle(spec.id);
+      });
+      homeStyleStrip.appendChild(thumb);
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'style-card';
+      card.dataset.styleId = spec.id;
+      card.setAttribute('role', 'radio');
+      card.innerHTML = `<img src="${spec.previewUrl}" alt="${spec.label}" loading="lazy" /><div class="style-card-body"><span class="style-card-title">${spec.number} ${spec.label}</span><span class="style-card-sub">${spec.tagline}</span></div>`;
+      card.addEventListener('click', () => {
+        sound.unlock();
+        applyVisualStyle(spec.id);
+        styleDialog.close();
+      });
+      styleModalGrid.appendChild(card);
+    }
+    applyVisualStyle(selectedStyle);
+  };
+  buildStylePickers();
+
+  byId('btn-open-style').addEventListener('click', () => {
+    sound.unlock();
+    styleDialog.showModal();
+  });
+  byId('btn-hud-style').addEventListener('click', () => {
+    sound.unlock();
+    styleDialog.showModal();
+  });
+  byId('btn-pause-style').addEventListener('click', () => {
+    pauseDialog.close();
+    sound.unlock();
+    styleDialog.showModal();
+  });
 
   byId('btn-open-garage').addEventListener('click', () => {
     sound.unlock();
@@ -541,12 +632,14 @@ function bootstrap(): void {
       showError('');
       p2pDialog.close();
       renderer.clearEffects();
+      feel.reset();
       lastCountdownNum = -1;
       syncScreens(state);
     },
     onState: (state, newEvents) => {
       if (state.phase === 'countdown' && lastRenderedPhase !== 'countdown') {
         renderer.clearEffects();
+        feel.reset();
         lastCountdownNum = -1;
       }
       handleStateEvents(state, newEvents);
@@ -642,7 +735,8 @@ function bootstrap(): void {
       hudOverlay.hidden = true;
       resultsOverlay.hidden = true;
       touchControlsEl.hidden = true;
-      sound.updateEngine(0, false, false);
+      sound.updateEngine(0, false, false, false);
+      sound.music.stop();
       return;
     }
 
@@ -734,7 +828,8 @@ function bootstrap(): void {
       }
     } else if (state.phase === 'finished') {
       if (pauseDialog.open) pauseDialog.close();
-      sound.updateEngine(0, false, false);
+      sound.updateEngine(0, false, false, false);
+      sound.music.stop();
       const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
       const winner = sorted[0];
       const targetLaps = state.config.laps ?? DEFAULT_LAPS;
@@ -795,18 +890,48 @@ function bootstrap(): void {
 
       const dist = localCar ? Math.hypot(ev.x - localCar.x, ev.y - localCar.y) : 300;
       const distRatio = Math.min(1, dist / 950);
+      const pan = localCar ? Math.max(-0.85, Math.min(0.85, (ev.x - localCar.x) / 620)) : 0;
 
-      if (ev.type === 'explosion' || ev.type === 'wreck') {
+      if (ev.type === 'hit' && ev.targetId) {
+        feel.triggerHitFlash(ev.targetId, 0.08);
+      }
+
+      if (ev.type === 'supersonic_demo') {
+        const proximity = Math.max(0, 1 - dist / 850);
+        addCameraImpulse(camera, 18 * (0.45 + proximity), 0.7 * proximity);
+        if (ev.actorId === net.playerId || ev.targetId === net.playerId || dist < 460) {
+          feel.triggerImpact('supersonic_demo');
+          sound.music.duck();
+        }
+        if (ev.label) feel.pushAnnounce(ev.label, '#00f5d4');
+      } else if (ev.type === 'explosion' || ev.type === 'wreck' || ev.type === 'boss_defeated') {
         const proximity = Math.max(0, 1 - dist / 750);
         addCameraImpulse(
           camera,
-          (ev.type === 'wreck' ? 14 : 9) * (0.35 + proximity),
+          (ev.type === 'wreck' || ev.type === 'boss_defeated' ? 15 : 9) * (0.35 + proximity),
           0.45 * proximity
         );
-      } else if (ev.type === 'hit' && ev.targetId === net.playerId) {
-        addCameraImpulse(camera, 5.5, 0.2);
+        if (
+          (ev.type === 'wreck' || ev.type === 'boss_defeated') &&
+          (ev.actorId === net.playerId || ev.targetId === net.playerId || dist < 380)
+        ) {
+          feel.triggerImpact('wreck');
+          sound.music.duck();
+        }
+        if (ev.targetId) feel.triggerHitFlash(ev.targetId, 0.12);
+      } else if (ev.type === 'hit' && (ev.targetId === net.playerId || ev.actorId === net.playerId)) {
+        addCameraImpulse(camera, ev.targetId === net.playerId ? 5.5 : 2.8, 0.22);
+        if ((ev.value ?? 0) >= 20) feel.triggerImpact('heavy_hit');
+      } else if (ev.type === 'melee_cleave' || ev.type === 'scythe_grind') {
+        if (ev.targetId) feel.triggerHitFlash(ev.targetId, 0.1);
+        if (ev.actorId === net.playerId || ev.targetId === net.playerId) {
+          feel.triggerImpact('heavy_hit');
+          addCameraImpulse(camera, 7.5, 0.3);
+        }
       } else if (ev.type === 'jump' && ev.actorId === net.playerId) {
         addCameraImpulse(camera, 3.5, 0.25);
+      } else if (ev.type === 'announce' && ev.label) {
+        feel.pushAnnounce(ev.label, ev.label.includes('SUPERSONIC') ? '#00f5d4' : '#ffd60a');
       }
 
       // Only play distant non-critical sounds lightly
@@ -834,7 +959,7 @@ function bootstrap(): void {
       } else if (ev.type === 'boss_plate_break') {
         showWorldBanner('WAR RIG ARMOR SHATTERED!', '#ff9f0a');
       }
-      sound.playEvent(ev.type, distRatio, ev.label, ev.value);
+      sound.playEvent(ev.type, distRatio, ev.label, ev.value, pan);
     }
 
     if (state.phase === 'countdown') {
@@ -873,6 +998,9 @@ function bootstrap(): void {
     if (state.config.mode === 'race') {
       hudLapLabel.textContent = 'LAP';
       hudLap.textContent = `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`;
+    } else if (state.config.mode === 'leash') {
+      hudLapLabel.textContent = 'WINS';
+      hudLap.textContent = localCar.eliminated ? 'OUT' : `${localCar.roundWins}/4`;
     } else if (state.config.mode === 'boss_raid') {
       hudLapLabel.textContent = 'BOSS';
       hudLap.textContent = `PH ${state.boss?.phase ?? 1}`;
@@ -926,6 +1054,9 @@ function bootstrap(): void {
         ? `PIT BAY REPAIR ${Math.round(hpPct)}%`
         : `REPAIRING ${Math.round(hpPct)}%`;
       hudMgStatus.classList.add('is-repairing');
+    } else if (localCar.supersonic) {
+      hudMgStatus.textContent = 'SUPERSONIC DEMO ARMED!';
+      hudMgStatus.classList.add('is-locked');
     } else if (localCar.slingshotTimer > 0) {
       hudMgStatus.textContent = 'SLINGSHOT TURBO!';
       hudMgStatus.classList.add('is-repairing');
@@ -1403,25 +1534,52 @@ function bootstrap(): void {
       tiltIndicator.style.left = `${pct}%`;
     }
 
+    feel.step(dt);
+
     const renderState = net.getInterpolatedState(nowMs);
     const focusCar = renderState?.cars.find((c) => c.id === net.playerId);
 
     if (renderState) {
-      updateDynamicCamera(camera, renderState, focusCar, renderer.width, renderer.height, dt);
+      updateDynamicCamera(
+        camera,
+        renderState,
+        focusCar,
+        renderer.width,
+        renderer.height,
+        dt,
+        feel.cameraPunch,
+        feel.cameraTiltRad
+      );
+      const racingNow = renderState.phase === 'racing' && Boolean(focusCar?.alive);
       sound.updateEngine(
         focusCar?.speed ?? 0,
         Boolean(focusCar?.boosting),
-        renderState.phase === 'racing' && Boolean(focusCar?.alive)
+        Boolean(focusCar?.drifting),
+        racingNow
       );
-      renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001);
+      if (renderState.phase === 'racing') {
+        sound.music.start();
+        const closeRivals = focusCar
+          ? renderState.cars.filter(
+              (c) => c.id !== focusCar.id && c.alive && Math.hypot(c.x - focusCar.x, c.y - focusCar.y) < 380
+            ).length
+          : 0;
+        const intensity = Math.min(1, camera.actionHeat * 0.65 + closeRivals * 0.25 + (focusCar?.boosting ? 0.25 : 0));
+        sound.music.setIntensity(intensity, renderState.overdriveActive || renderState.suddenDeath);
+      } else {
+        sound.music.stop();
+      }
+      renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001, undefined, feel);
     } else {
+      sound.music.stop();
       // Animated overhead sweep over whichever Track the player picked on the Home menu!
       const previewTrack = TRACKS[selectedTrack];
       const t = nowMs * 0.00028;
       camera.x = previewTrack.worldWidth * 0.5 + Math.cos(t) * 340;
       camera.y = previewTrack.worldHeight * 0.5 + Math.sin(t * 1.3) * 220;
       camera.zoom = Math.min(renderer.width, renderer.height) / (previewTrack.isArena ? 1200 : 1550);
-      renderer.render(null, null, camera, dt, nowMs * 0.001, selectedTrack);
+      camera.tiltRad = 0;
+      renderer.render(null, null, camera, dt, nowMs * 0.001, selectedTrack, feel);
     }
     requestAnimationFrame(tickFrame);
   };

@@ -321,6 +321,15 @@ export class NetworkClient {
     this.predictedCar.hasCrown = serverCar.hasCrown;
     this.predictedCar.tauntText = serverCar.tauntText;
     this.predictedCar.tauntTimer = serverCar.tauntTimer;
+    this.predictedCar.supersonic = serverCar.supersonic;
+    this.predictedCar.supersonicTimer = serverCar.supersonicTimer;
+    this.predictedCar.hitFlashTimer = serverCar.hitFlashTimer;
+    this.predictedCar.roundWins = serverCar.roundWins;
+    this.predictedCar.combo = serverCar.combo;
+    this.predictedCar.comboTimer = serverCar.comboTimer;
+    this.predictedCar.streak = serverCar.streak;
+    this.predictedCar.lungeCooldown = serverCar.lungeCooldown;
+    this.predictedCar.demoCooldown = serverCar.demoCooldown;
   }
 
   getInterpolatedState(nowMs: number): GameState | null {

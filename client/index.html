@@ -25,6 +25,9 @@
               <p class="brand-sub">Local Wi-Fi Multiplayer across Phones, iPads &amp; Laptops</p>
             </div>
             <div class="header-badges">
+              <button id="btn-open-style" type="button" class="status-pill status-pill--style">
+                <span id="style-pill">STYLE · #04 TOYBOX</span>
+              </button>
               <button id="btn-open-garage" type="button" class="status-pill status-pill--gold">
                 <span id="garage-pill">GARAGE · LVL 1</span>
               </button>
@@ -58,8 +61,9 @@
               <p id="class-tagline" class="helper-text">Vagabond · Balanced combat rally · 100 HP</p>
 
               <span class="field-label">Game Mode</span>
-              <div id="home-mode-picker" class="segmented segmented--5" role="group" aria-label="Choose game mode">
+              <div id="home-mode-picker" class="segmented segmented--6" role="group" aria-label="Choose game mode">
                 <button type="button" class="seg-btn is-active" data-home-mode="race">Race</button>
+                <button type="button" class="seg-btn" data-home-mode="leash">Leash</button>
                 <button type="button" class="seg-btn" data-home-mode="boss_raid">Boss</button>
                 <button type="button" class="seg-btn" data-home-mode="sumo">Sumo</button>
                 <button type="button" class="seg-btn" data-home-mode="bomb_tag">Bomb</button>
@@ -68,10 +72,11 @@
               <p id="home-mode-tagline" class="helper-text">Checkpoint Brawl · Combat racing with hazards, drafts &amp; elemental combos</p>
 
               <span class="field-label">Track / Arena</span>
-              <div id="home-track-picker" class="segmented" role="group" aria-label="Choose track">
-                <button type="button" class="seg-btn is-active" data-home-track="amiga_circuit">Iron Crossing GP</button>
-                <button type="button" class="seg-btn" data-home-track="drawbridge_gorge">Drawbridge Gorge</button>
-                <button type="button" class="seg-btn" data-home-track="crossroads_brawl">Inferno Crossroads</button>
+              <div id="home-track-picker" class="segmented segmented--tracks" role="group" aria-label="Choose track">
+                <button type="button" class="seg-btn is-active" data-home-track="amiga_circuit">Iron Crossing</button>
+                <button type="button" class="seg-btn" data-home-track="drawbridge_gorge">Drawbridge</button>
+                <button type="button" class="seg-btn" data-home-track="slag_foundry">Slag Foundry</button>
+                <button type="button" class="seg-btn" data-home-track="crossroads_brawl">Crossroads</button>
                 <button type="button" class="seg-btn" data-home-track="thunderdome_arena">Thunderdome</button>
               </div>
 
@@ -111,8 +116,16 @@
               </div>
             </div>
 
-            <!-- Right card: Open Wi-Fi Lobbies & Controls -->
+            <!-- Right card: Live Art Style, Open Wi-Fi Lobbies & Controls -->
             <div class="panel">
+              <div class="style-strip-block">
+                <div class="panel-head">
+                  <h2>Visual Style</h2>
+                  <span id="home-style-label" class="mono-tag">#04 Toybox Diorama</span>
+                </div>
+                <div id="home-style-strip" class="style-strip" role="radiogroup" aria-label="Choose visual art style"></div>
+              </div>
+
               <div id="lan-rooms-block" class="rooms-block">
                 <div class="panel-head">
                   <h2>Open Wi-Fi Lobbies</h2>
@@ -201,8 +214,9 @@
                 <div class="room-settings" id="host-controls">
                   <div class="setting-group">
                     <span class="field-label">Game Mode</span>
-                    <div id="mode-selector" class="segmented segmented--5" role="group" aria-label="Select game mode">
+                    <div id="mode-selector" class="segmented segmented--6" role="group" aria-label="Select game mode">
                       <button type="button" class="seg-btn is-active" data-mode="race">Race</button>
+                      <button type="button" class="seg-btn" data-mode="leash">Leash</button>
                       <button type="button" class="seg-btn" data-mode="boss_raid">Boss</button>
                       <button type="button" class="seg-btn" data-mode="sumo">Sumo</button>
                       <button type="button" class="seg-btn" data-mode="bomb_tag">Bomb</button>
@@ -211,10 +225,11 @@
                   </div>
                   <div class="setting-group">
                     <span class="field-label">Track / Arena</span>
-                    <div id="track-selector" class="segmented" role="group" aria-label="Select track">
+                    <div id="track-selector" class="segmented segmented--tracks" role="group" aria-label="Select track">
                       <button type="button" class="seg-btn is-active" data-track="amiga_circuit">Iron Crossing</button>
-                      <button type="button" class="seg-btn" data-track="drawbridge_gorge">Drawbridge Gorge</button>
-                      <button type="button" class="seg-btn" data-track="crossroads_brawl">Death Crossroads</button>
+                      <button type="button" class="seg-btn" data-track="drawbridge_gorge">Drawbridge</button>
+                      <button type="button" class="seg-btn" data-track="slag_foundry">Slag Foundry</button>
+                      <button type="button" class="seg-btn" data-track="crossroads_brawl">Crossroads</button>
                       <button type="button" class="seg-btn" data-track="thunderdome_arena">Thunderdome</button>
                     </div>
                   </div>
@@ -297,6 +312,9 @@
           </div>
 
           <div class="hud-actions">
+            <button id="btn-hud-style" type="button" class="icon-btn icon-btn--style" aria-label="Switch visual art style">
+              <span aria-hidden="true">ART</span>
+            </button>
             <button id="btn-hud-invite" type="button" class="icon-btn" aria-label="Invite phones over Wi-Fi">
               <span aria-hidden="true">QR</span>
             </button>
@@ -426,6 +444,9 @@
         </form>
         <button id="btn-pause-to-lobby" type="button" class="btn btn--accent">
           Back to Race Lobby
+        </button>
+        <button id="btn-pause-style" type="button" class="btn btn--secondary">
+          Switch Visual Art Style
         </button>
         <button id="btn-pause-controls" type="button" class="btn btn--secondary">
           Controls &amp; Steering
@@ -608,6 +629,22 @@
         </div>
         <div id="garage-horns" class="cosmetic-grid"></div>
       </div>
+    </dialog>
+
+    <!-- NATIVE MODAL DIALOG: LIVE VISUAL STYLE SWITCHER (PURE SKIN OVER SAME GAMEPLAY) -->
+    <dialog id="style-dialog" class="modal-dialog modal-dialog--wide" closedby="any" aria-labelledby="style-dialog-title">
+      <div class="dialog-head">
+        <h1 id="style-dialog-title">Visual Art Style</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Close style switcher">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+      <p class="helper-text">
+        Switch the art style live anytime without restarting. Every player can pick their own look while racing on the exact same physics.
+      </p>
+      <div id="style-modal-grid" class="style-modal-grid" role="radiogroup" aria-label="Pick live visual style"></div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

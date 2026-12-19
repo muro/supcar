@@ -8,6 +8,7 @@ export interface CameraState {
   actionHeat: number;
   shakeX: number;
   shakeY: number;
+  tiltRad: number;
 }
 
 export function createCamera(x = 1600, y = 1100): CameraState {
@@ -19,6 +20,7 @@ export function createCamera(x = 1600, y = 1100): CameraState {
     actionHeat: 0,
     shakeX: 0,
     shakeY: 0,
+    tiltRad: 0,
   };
 }
 
@@ -39,15 +41,18 @@ export function updateDynamicCamera(
   focusCar: CarState | undefined,
   viewWidth: number,
   viewHeight: number,
-  dt: number
+  dt: number,
+  punchZoom = 0,
+  tiltRad = 0
 ): void {
   const safeDt = clamp(dt, 0.001, 0.05);
   const track = TRACKS[state.config.trackId];
+  cam.tiltRad = tiltRad;
 
   const minDim = Math.min(viewWidth, viewHeight);
-  const maxDim = Math.max(viewWidth, viewHeight);
-  const referenceSpan = minDim * 0.74 + maxDim * 0.26;
-  const baseScale = clamp(referenceSpan / 1060, 0.44, 1.15);
+  const diag = Math.hypot(viewWidth, viewHeight);
+  // Diagonal-normalized scale keeps phones & desktop laptops showing fair world area!
+  const baseScale = clamp(diag / 1460, 0.52, 1.18);
 
   if (!focusCar) {
     const cx = track.isArena && track.arenaCenter ? track.arenaCenter.x : track.worldWidth * 0.5;
@@ -119,17 +124,17 @@ export function updateDynamicCamera(
   }
 
   const combatPullOut =
-    Math.min(0.18, nearbyRivals * 0.065) +
-    Math.min(0.08, missileThreat * 0.05) +
-    cam.actionHeat * 0.09;
+    Math.min(0.09, nearbyRivals * 0.032) +
+    Math.min(0.04, missileThreat * 0.025) +
+    cam.actionHeat * 0.045;
 
   zoomFactor -= combatPullOut;
 
   if (state.phase === 'countdown') zoomFactor = 1.08;
   else if (!focusCar.alive) zoomFactor = 1.0;
 
-  zoomFactor = clamp(zoomFactor, 0.58, 1.24);
-  const targetZoom = baseScale * zoomFactor;
+  zoomFactor = clamp(zoomFactor, 0.64, 1.24);
+  const targetZoom = baseScale * zoomFactor * (1 + punchZoom);
 
   const zoomRate = targetZoom < cam.zoom ? 5.0 : 2.4;
   cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-zoomRate * safeDt));

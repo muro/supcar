@@ -1,8 +1,20 @@
-const CACHE_NAME = 'supcar-v5';
+const CACHE_NAME = 'supcar-v6';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/index.html', '/manifest.webmanifest', '/icon.svg']))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll([
+        '/',
+        '/index.html',
+        '/manifest.webmanifest',
+        '/icon.svg',
+        '/assets/previews/toybox.jpg',
+        '/assets/previews/ghibli.jpg',
+        '/assets/previews/cartoon.jpg',
+        '/assets/previews/cyberpunk.jpg',
+        '/assets/previews/rally70s.jpg',
+      ])
+    )
   );
   self.skipWaiting();
 });

@@ -1,16 +1,16 @@
 import { CarState, GameState, MATCH_DURATION_SEC, PlayerInput } from './types.js';
-import { evaluateDrawbridge, sampleSplineAtDistance, TRACKS } from './tracks.js';
+import { evaluateDrawbridge, evaluateTrainCrossing, sampleSplineAtDistance, TRACKS } from './tracks.js';
 import { clamp, normalizeAngle } from './physics.js';
 
 export function computeBotInput(state: GameState, bot: CarState, dt: number): PlayerInput {
   const track = TRACKS[state.config.trackId];
 
-  if (!bot.alive || state.phase !== 'racing') {
+  if (!bot.alive || state.phase !== 'racing' || (state.config.mode === 'leash' && state.arenaRoundTimer > 0)) {
     return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false, horn: false };
   }
 
   const raceElapsed = Math.max(0, MATCH_DURATION_SEC - state.phaseTimer);
-  if (state.config.mode === 'race' && raceElapsed < bot.launchDelay) {
+  if ((state.config.mode === 'race' || state.config.mode === 'leash') && raceElapsed < bot.launchDelay) {
     return { seq: bot.lastInputSeq + 1, steer: 0, throttle: 0, fire: false, boost: false, horn: false };
   }
 
@@ -165,7 +165,9 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       if (c.id === bot.id || !c.alive) return minD;
       return Math.min(minD, Math.hypot(c.x - bot.x, c.y - bot.y));
     }, Infinity);
-    if ((hpRatio < 0.25 || (bot.repairing && hpRatio < 0.6)) && nearestRivalDist > 260 && bot.repairBlockTimer <= 0) {
+    const behind = state.cars.some(c => c.alive && c.raceProgress - bot.raceProgress > 320);
+    if (mode !== 'leash' && !behind && (hpRatio < 0.25 || (bot.repairing && hpRatio < 0.6)) &&
+        nearestRivalDist > 260 && bot.repairBlockTimer <= 0) {
       return {
         seq: bot.lastInputSeq + 1,
         steer: 0,
@@ -185,24 +187,13 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     targetX = targetSample.racingX + targetSample.nx * baseLaneOffset;
     targetY = targetSample.racingY + targetSample.ny * baseLaneOffset;
 
-    // Smart Drawbridge bypass steering when bridge is opening/open!
-    if (track.drawbridge) {
-      const db = track.drawbridge;
-      const ev = evaluateDrawbridge(db, state.time);
-      const distToBridge = Math.hypot(db.x - bot.x, db.y - bot.y);
-      if (distToBridge < 360 && (ev.phase === 'warning' || ev.phase === 'rising' || ev.phase === 'open')) {
-        targetX = db.bypassRamp.x;
-        targetY = db.bypassRamp.y;
-        boost = bot.nitro > 20;
-      }
-    }
-
     // Opportunistically veer toward nearby active pickups or landed Gold Supply Drop
     let bestPickupDist = 180;
     for (const drop of state.supplyDrops) {
       if (!drop.landed) continue;
       const d = Math.hypot(drop.x - bot.x, drop.y - bot.y);
-      if (d < 260) {
+      const angle = Math.atan2(drop.y - bot.y, drop.x - bot.x);
+      if (d < 260 && Math.abs(normalizeAngle(angle - bot.angle)) < 0.85) {
         bestPickupDist = d;
         targetX = drop.x;
         targetY = drop.y;
@@ -228,20 +219,71 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
 
     // Use precomputed velocity profile to brake smoothly into heavy hairpins!
     const startRamp = clamp((raceElapsed - bot.launchDelay) / 1.2, 0.35, 1.0);
-    desiredThrottle = paceFactor * startRamp;
+    desiredThrottle = (behind ? 1 : paceFactor) * startRamp;
     if (targetSample.isBrakingZone && bot.speed > targetSample.targetSpeed + 25) {
       desiredThrottle = 0.25;
     } else {
       const curveDot = targetSample.tx * farSample.tx + targetSample.ty * farSample.ty;
       if (curveDot < 0.55 && bot.speed > 250) desiredThrottle = 0.62;
-      if (raceElapsed > 4.5 && curveDot > 0.9 && bot.nitro > 62) boost = true;
+      if (behind && bot.nitro > 16 && (curveDot > 0.6 || bot.speed < targetSample.targetSpeed)) {
+        boost = true;
+      } else if (raceElapsed > 4.5 && curveDot > 0.9 && bot.nitro > 62) {
+        boost = true;
+      }
+    }
+
+    // Line up with the far end of a boost pad so trailing cars stay on it through the exit.
+    if (behind && bot.z <= 1) {
+      for (const pad of track.boostPads) {
+        const dx = pad.x - bot.x;
+        const dy = pad.y - bot.y;
+        const along = dx * Math.cos(pad.angle) + dy * Math.sin(pad.angle);
+        if (along < 75 || Math.hypot(dx, dy) > 360) continue;
+        if (Math.abs(normalizeAngle(Math.atan2(dy, dx) - bot.angle)) > 0.7) continue;
+        targetX = pad.x + Math.cos(pad.angle) * pad.length / 2;
+        targetY = pad.y + Math.sin(pad.angle) * pad.length / 2;
+        break;
+      }
+    }
+
+    // Take the stunt lane ahead of a live hazard, even if a pickup is closer.
+    for (const sw of state.hazardSwitches) {
+      const db = track.drawbridge;
+      const tc = track.trainCrossing;
+      const ladle = track.slagLadle;
+      let ramp;
+      if (db && sw.kind === 'drawbridge_trigger' && evaluateDrawbridge(db, state.time, sw).phase !== 'closed') {
+        ramp = db.bypassRamp;
+      } else if (tc && sw.kind === 'train_trigger' && evaluateTrainCrossing(tc, state.time, sw).phase !== 'clear') {
+        ramp = tc.sideJumpRamp;
+      }
+      if (ramp && bot.z <= 1) {
+        const dx = ramp.x - bot.x;
+        const dy = ramp.y - bot.y;
+        if (Math.hypot(dx, dy) < 415 && dx * Math.cos(ramp.angle) + dy * Math.sin(ramp.angle) > 0) {
+          targetX = ramp.x;
+          targetY = ramp.y;
+          boost = bot.nitro > 20;
+        }
+      } else if (ladle && sw.kind === 'slag_ladle' &&
+          (sw.phase === 'warning' || state.surfaceZones.some(z => z.kind === 'slag'))) {
+        const ahead = (ladle.x - bot.x) * Math.cos(ladle.angle) + (ladle.y - bot.y) * Math.sin(ladle.angle);
+        if (ahead > -ladle.length / 2 && Math.hypot(ladle.x - bot.x, ladle.y - bot.y) < 430) {
+          targetX = targetSample.x - targetSample.nx * 78;
+          targetY = targetSample.y - targetSample.ny * 78;
+        }
+      }
     }
   }
 
   const desiredAngle = Math.atan2(targetY - bot.y, targetX - bot.x);
   const angleErr = normalizeAngle(desiredAngle - bot.angle);
   const steer = clamp(angleErr * 1.8, -1, 1);
-  if (Math.abs(angleErr) > 1.15 && bot.speed > 195) {
+  if ((mode === 'race' || mode === 'leash') && Math.abs(angleErr) > 0.82) {
+    // A boosting Deliverator turns slowly enough to circle a tight corner indefinitely.
+    boost = false;
+    if (bot.speed > 205) desiredThrottle = -0.45;
+  } else if (Math.abs(angleErr) > 1.15 && bot.speed > 195) {
     desiredThrottle = Math.min(desiredThrottle, 0.32);
   }
 

@@ -30,11 +30,16 @@ export const POINTS_NEMESIS_BONUS = 50;
 export const POINTS_ASSIST = 20;
 
 export const MG_RANGE = 450;
-export const MG_CONE_RAD = 0.26; // ~15 deg half-angle straight ahead
+export const MG_CONE_RAD = 0.34;
 export const MG_DRIFT_CONE_RAD = 0.62; // widened auto-turret cone for Interceptor while drifting
 export const MG_LOCK_DELAY = 0.2; // 200ms steady aim delay before auto-fire
-export const MG_COOLDOWN = 0.13; // ~7.5 shots/sec at 60Hz
-export const MG_DAMAGE = 2.75;
+export const MG_COOLDOWN = 0.095;
+export const MG_DAMAGE = 6.2;
+export const FLAK_DAMAGE = 7.5;
+export const FLAK_COOLDOWN = 0.42;
+export const FLAK_RANGE = 220;
+export const LEASH_DISTANCE = 950;
+export const LEASH_ROUNDS_TO_WIN = 4;
 export const MG_BULLET_SPEED = 960;
 export const MG_BULLET_TTL = 0.48;
 
@@ -115,9 +120,10 @@ export type TrackId =
   | 'amiga_circuit'
   | 'drawbridge_gorge'
   | 'crossroads_brawl'
-  | 'thunderdome_arena';
+  | 'thunderdome_arena'
+  | 'slag_foundry';
 
-export type GameModeId = 'race' | 'boss_raid' | 'sumo' | 'bomb_tag' | 'crown';
+export type GameModeId = 'race' | 'boss_raid' | 'sumo' | 'bomb_tag' | 'crown' | 'leash';
 export type WeatherSetting = 'clear' | 'rain' | 'dynamic';
 export type ActiveWeather = 'clear' | 'rain';
 
@@ -212,7 +218,7 @@ export const CAR_CLASSES: Record<CarClassId, CarClassSpec> = {
   heavy: {
     id: 'heavy',
     label: 'Deliverator',
-    tagline: 'Heavy plow rammer · 145 HP',
+    tagline: 'Flak shotgun & heavy plow · 145 HP',
     maxHp: 145,
     speedMult: 0.93,
     accelMult: 0.92,
@@ -309,6 +315,13 @@ export const GAME_MODES: Record<GameModeId, GameModeMeta> = {
     tagline: 'Hold the crown, bank Extraction bonuses, slam to steal!',
     defaultTrack: 'thunderdome_arena',
   },
+  leash: {
+    id: 'leash',
+    label: 'Pack Leash',
+    shortLabel: 'LEASH',
+    tagline: 'Stay within 950 px of the leader. Last car standing wins the round. First to four wins!',
+    defaultTrack: 'amiga_circuit',
+  },
 };
 
 export const CAR_PALETTE = [
@@ -402,6 +415,8 @@ export interface CarState {
   nextCheckpoint: number;
   totalCheckpoints: number;
   splineDist: number;
+  raceProgress: number; // Unwrapped distance, negative on the starting grid
+  shortcutId: number | null;
 
   weapon: SpecialWeaponType | null;
   weaponAmmo: number;
@@ -423,6 +438,12 @@ export interface CarState {
   empSlowTimer: number;
   burnTimer: number;
   wallPinImmunity: number;
+  lungeCooldown: number;
+  supersonicTimer: number;
+  supersonic: boolean;
+  demoCooldown: number;
+  hitFlashTimer: number;
+  pendulumHitCooldown: number;
   meleeCooldown: number;
   meleeSwingTimer: number;
   meleeSwingSide: number; // -1 left, +1 right
@@ -431,13 +452,17 @@ export interface CarState {
 
   // Mode-specific fields
   knockbackPct: number; // Sumo knockback %
-  eliminated: boolean; // Sumo round elimination
+  eliminated: boolean; // Sumo or Leash round elimination
+  roundWins: number;
   hasBomb: boolean; // Bomb Tag
   bombShieldTimer: number;
   hasCrown: boolean; // Crown Heist
 
   // Social & rivalry
   bountyStreak: number;
+  combo: number;
+  comboTimer: number;
+  streak: number;
   nemesisId: string | null;
   killedByCounts: Record<string, number>;
   tauntText: string;
@@ -446,6 +471,8 @@ export interface CarState {
 
   lastDamagedBy: string | null;
   lastDamageTime: number;
+  lastRamTime: number;
+  lastRammedBy: string | null;
   recentAttackers: Record<string, number>;
   stuckTimer: number;
   unstuckTimer: number;
@@ -461,6 +488,7 @@ export interface BulletState {
   vx: number;
   vy: number;
   ttl: number;
+  flak?: boolean;
 }
 
 export interface MissileState {
@@ -504,6 +532,8 @@ export type SurfaceZoneKind =
   | 'water'
   | 'electrified_water'
   | 'steam'
+  | 'slag'
+  | 'slag_crust'
   | 'caltrops';
 
 export interface SurfaceZoneState {
@@ -512,9 +542,26 @@ export interface SurfaceZoneState {
   x: number;
   y: number;
   radius: number;
+  length?: number;
+  width?: number;
+  angle?: number;
   ttl: number;
   maxTtl: number;
   ownerId: string | null;
+}
+
+export type HazardSwitchKind = 'train_trigger' | 'drawbridge_trigger' | 'slag_ladle';
+
+export interface HazardSwitchState {
+  id: number;
+  kind: HazardSwitchKind;
+  cooldown: number;
+  activeTimer: number;
+  phase: 'ready' | 'warning' | 'active';
+  targetX: number;
+  targetY: number;
+  angle: number;
+  triggeredBy: string | null;
 }
 
 export type PropKind = 'fuel_barrel' | 'hydrant' | 'shortcut_barrier';
@@ -522,6 +569,7 @@ export type PropKind = 'fuel_barrel' | 'hydrant' | 'shortcut_barrier';
 export interface PropState {
   id: number;
   kind: PropKind;
+  shortcutId?: number;
   x: number;
   y: number;
   angle: number;
@@ -608,6 +656,8 @@ export interface DebrisState {
 }
 
 export type GameEventType =
+  | 'announce'
+  | 'supersonic_demo'
   | 'mg_fire'
   | 'missile_launch'
   | 'mine_drop'
@@ -713,6 +763,7 @@ export interface GameState {
   mines: MineState[];
   sawblades: SawbladeState[];
   surfaceZones: SurfaceZoneState[];
+  hazardSwitches: HazardSwitchState[];
   props: PropState[];
   supplyDrops: SupplyDropState[];
   pickups: PickupState[];

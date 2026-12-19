@@ -9,7 +9,9 @@ import {
   createSimContext,
   DT,
   evaluateDrawbridge,
+  evaluatePendulum,
   evaluateTrainCrossing,
+  GAME_MODES,
   GameModeId,
   MATCH_DURATION_SEC,
   MG_LOCK_DELAY,
@@ -21,6 +23,8 @@ import {
   queryTrackPoint,
   REPAIR_AMOUNT,
   resetCarsForMatch,
+  sampleSplineAtDistance,
+  stepSingleCarMovement,
   stepSimulation,
   TrackId,
   TRACKS,
@@ -62,9 +66,28 @@ function makeRaceState(
   return { state, ctx, p1, p2, track };
 }
 
+type Fixture = ReturnType<typeof makeRaceState>;
+
+function drive(input: Partial<PlayerInput> = {}): PlayerInput {
+  return { seq: 1, steer: 0, throttle: 0, fire: false, boost: false, ...input };
+}
+
+function runTicks({ state, ctx }: Fixture, ticks: number, input = drive()) {
+  const inputs = new Map([['p1', input]]);
+  for (let i = 0; i < ticks; i++) stepSimulation(state, inputs, ctx);
+}
+
+function place(f: Fixture, car: Fixture['p1'], progress: number, speed = 0) {
+  const s = sampleSplineAtDistance(f.track, progress);
+  Object.assign(car, {
+    x: s.x, y: s.y, angle: Math.atan2(s.ty, s.tx), speed, vx: s.tx * speed, vy: s.ty * speed,
+    splineDist: s.dist, raceProgress: progress,
+  });
+}
+
 describe('SUPCAR shared simulation', () => {
-  it('places spawn slots cleanly on the road for both tracks', () => {
-    for (const trackId of ['amiga_circuit', 'crossroads_brawl'] as const) {
+  it('places spawn slots cleanly on the road for every circuit', () => {
+    for (const trackId of ['amiga_circuit', 'crossroads_brawl', 'slag_foundry', 'drawbridge_gorge'] as const) {
       const { p1, p2, track } = makeRaceState(trackId);
       expect(queryTrackPoint(track, p1.x, p1.y).isOnRoad).toBe(true);
       expect(queryTrackPoint(track, p2.x, p2.y).isOnRoad).toBe(true);
@@ -251,6 +274,7 @@ describe('SUPCAR shared simulation', () => {
 
   it('caps cruise speed to controllable arcade pace and slides smoothly along walls without pinball bounce', () => {
     const { state, ctx, p1 } = makeRaceState();
+    state.cars = [p1]; // Isolate engine speed from bullet knockback.
     const inputs = new Map<string, PlayerInput>([
       ['p1', { seq: 1, steer: 0, throttle: 1, fire: false, boost: false }],
     ]);
@@ -274,7 +298,7 @@ describe('SUPCAR shared simulation', () => {
     expect(p1.vx).toBeGreaterThan(180);
   });
 
-  it('destroys a standard car in ~5s of sustained gunfire, slows damaged cars, and repairs in ~5s when stopped', () => {
+  it('wrecks a 100 HP car in 1.8–2.1s, keeps damaged cars competitive and repairs in ~5s', () => {
     const { state, ctx, p1, p2 } = makeRaceState();
     state.pickups = [];
     p1.x = 1200;
@@ -284,21 +308,24 @@ describe('SUPCAR shared simulation', () => {
     p2.y = 420;
     p2.angle = 0;
 
-    // Sustained manual MG fire from p1 into p2: still alive at 3s, destroyed by ~5.8s
+    // Measure from the trigger press, including the travel time to a recoiling target.
     const fireInputs = new Map<string, PlayerInput>([
       ['p1', { seq: 1, steer: 0, throttle: 0, fire: true, boost: false }],
       ['p2', { seq: 1, steer: 0, throttle: 0, fire: false, boost: false }],
     ]);
-    for (let i = 0; i < 180; i++) {
-      stepSimulation(state, fireInputs, ctx, DT); // 3.0s
-    }
-    expect(p2.alive).toBe(true);
-    expect(p2.hp).toBeGreaterThan(15);
-    expect(p2.hp).toBeLessThan(65);
+    while (p2.alive && state.time < 2.2) stepSimulation(state, fireInputs, ctx);
+    expect(state.time).toBeGreaterThanOrEqual(1.8);
+    expect(state.time).toBeLessThanOrEqual(2.1);
+    expect(p2.alive).toBe(false);
+    expect(p2.x).toBeGreaterThan(1500);
+    expect(state.debris.some((d) => d.temporary)).toBe(true);
+    expect(state.events.some(e => e.type === 'announce' && e.label === 'FIRST BLOOD')).toBe(true);
 
     // Damaged car is noticeably slower than healthy car
     const healthy = makeRaceState();
     const damaged = makeRaceState();
+    healthy.state.cars = [healthy.p1];
+    damaged.state.cars = [damaged.p1];
     damaged.p1.hp = 20;
     const gas = new Map<string, PlayerInput>([
       ['p1', { seq: 1, steer: 0, throttle: 1, fire: false, boost: false }],
@@ -306,16 +333,9 @@ describe('SUPCAR shared simulation', () => {
     for (let i = 0; i < 120; i++) {
       stepSimulation(healthy.state, gas, healthy.ctx, DT);
       stepSimulation(damaged.state, gas, damaged.ctx, DT);
+      if (i === 0) expect(damaged.p1.speed / healthy.p1.speed).toBeCloseTo(0.90 + 0.10 * 0.2);
     }
-    expect(damaged.p1.speed).toBeLessThan(healthy.p1.speed * 0.78);
-
-    // Continue gunfire another ~2.8s -> p2 is destroyed right around 5s total
-    for (let i = 0; i < 170; i++) {
-      stepSimulation(state, fireInputs, ctx, DT);
-    }
-    expect(p2.alive).toBe(false);
-    // Wreck scatters temporary debris chunks
-    expect(state.debris.some((d) => d.temporary)).toBe(true);
+    expect(damaged.p1.speed / healthy.p1.speed).toBeCloseTo(0.88 + 0.12 * 0.2);
 
     // Stop-in-place field repair: 0 -> 100% takes ~5s (from 20 HP -> 100 HP in ~4.4s including 0.35s engage)
     const rep = makeRaceState();
@@ -399,12 +419,13 @@ describe('SUPCAR shared simulation', () => {
     expect(state.awards.length).toBeGreaterThan(0);
   });
 
-  it('builds valid centripetal splines, optimal racing lines, and deterministic train & drawbridge hazards across all 4 tracks', () => {
+  it('builds valid splines, racing lines and deterministic hazard previews across all five tracks', () => {
     for (const trackId of [
       'amiga_circuit',
       'drawbridge_gorge',
       'crossroads_brawl',
       'thunderdome_arena',
+      'slag_foundry',
     ] as const) {
       const track = TRACKS[trackId];
       expect(track.samples.length).toBeGreaterThan(40);
@@ -438,7 +459,8 @@ describe('SUPCAR shared simulation', () => {
     p2.angle = 0;
     const hpBeforeCleave = p2.hp;
     stepSimulation(state, new Map(), ctx, DT);
-    expect(p2.hp).toBeLessThan(hpBeforeCleave);
+    expect(p2.hp).toBe(hpBeforeCleave - 28);
+    expect(p2.vy).toBeGreaterThan(300);
     expect(p1.meleeSwingTimer).toBeGreaterThan(0);
 
     // Chariot Ben-Hur wheel scythes strip enemy orbit missiles on side contact
@@ -454,6 +476,8 @@ describe('SUPCAR shared simulation', () => {
     p2.vy = 0;
     stepSimulation(state, new Map(), ctx, DT);
     expect(p2.orbitMissiles.length).toBe(0);
+    expect(p2.hp).toBe(hpBeforeCleave - 28 - 24);
+    expect(state.events.some(e => e.type === 'scythe_grind')).toBe(true);
 
     // Elemental combos: Oil Slick + Fire/Explosion -> Fire, Water + EMP -> Electrified Water
     p1.x = 1400;
@@ -599,10 +623,12 @@ describe('SUPCAR shared simulation', () => {
     expect(crown.state.crown!.carrierId).toBe('p1');
   });
 
-  it('stress-tests 60Hz full-pack bot matches across all 5 modes and 4 tracks without NaNs or stalls', () => {
+  it('stress-tests 60Hz bot matches across all six modes and five tracks', () => {
     const scenarios: { trackId: TrackId; mode: GameModeId }[] = [
       { trackId: 'amiga_circuit', mode: 'race' },
       { trackId: 'drawbridge_gorge', mode: 'race' },
+      { trackId: 'slag_foundry', mode: 'race' },
+      { trackId: 'amiga_circuit', mode: 'leash' },
       { trackId: 'crossroads_brawl', mode: 'boss_raid' },
       { trackId: 'thunderdome_arena', mode: 'sumo' },
       { trackId: 'thunderdome_arena', mode: 'bomb_tag' },
@@ -653,5 +679,482 @@ describe('SUPCAR shared simulation', () => {
       }
       expect(state.surfaceZones.length).toBeLessThanOrEqual(16);
     }
+  });
+});
+
+describe('Pack racing', () => {
+  it('uses the upper median of a split pack and avoids respawning on another car', () => {
+    const f = makeRaceState();
+    const { p1, p2, track, state } = f;
+    p1.alive = false;
+    place(f, p2, 3340);
+    for (const distance of [3100, 2860, 800]) {
+      const rival = createCarState({
+        id: String(distance), name: 'BOT', color: '#fff', track, isBot: true, slotIndex: state.cars.length,
+      });
+      place(f, rival, distance);
+      state.cars.push(rival);
+    }
+    runTicks(f, 1);
+    expect(p1.raceProgress).toBeCloseTo(2860);
+    for (const other of state.cars.slice(1)) {
+      expect(Math.hypot(other.x - p1.x, other.y - p1.y)).toBeGreaterThan(45);
+    }
+  });
+
+  it('respawns near the live pack with fresh nitro and a shield, without scoring skipped gates', () => {
+    const f = makeRaceState();
+    const { p1, p2, state, track } = f;
+    place(f, p2, 3270);
+    p1.alive = false;
+    p1.respawnTimer = DT;
+    p1.nitro = 2;
+    runTicks(f, 1);
+    expect(p1.alive).toBe(true);
+    expect(p2.raceProgress - p1.raceProgress).toBeCloseTo(240, 0);
+    expect(p1.shieldTimer).toBe(2);
+    expect(p1.nitro).toBe(65);
+    expect(queryTrackPoint(track, p1.x, p1.y).isOnRoad).toBe(true);
+    expect(p1.nextCheckpoint).toBe(3);
+    expect(p1.score).toBe(0);
+    expect(state.events.some(e => e.type === 'checkpoint' && e.actorId === p1.id)).toBe(false);
+  });
+
+  it('adds 16 nitro/s beyond 320 px across the finish line without changing speed', () => {
+    const f = makeRaceState();
+    const { p1, p2, track } = f;
+    place(f, p1, track.totalLength - 210);
+    place(f, p2, track.totalLength + 140);
+    p1.angle += Math.PI;
+    p1.nextCheckpoint = p2.nextCheckpoint = 1;
+    runTicks(f, 60);
+    expect(p1.nitro).toBeCloseTo(50 + 7.5 + 16);
+    expect(p2.nitro).toBeCloseTo(50 + 7.5);
+    expect(p1.speed).toBe(0);
+    place(f, p1, track.totalLength - 160);
+    p1.angle += Math.PI;
+    runTicks(f, 60);
+    expect(p1.nitro).toBeCloseTo(81);
+  });
+
+  it('rejects a backward checkpoint pass and accepts the next forward pass', () => {
+    const f = makeRaceState();
+    const { p1, track } = f;
+    const cp = track.checkpoints[2];
+    p1.nextCheckpoint = 2;
+    place(f, p1, cp.splineDist, -220);
+    runTicks(f, 1);
+    expect(p1.nextCheckpoint).toBe(2);
+    expect(p1.score).toBe(0);
+    place(f, p1, cp.splineDist, 220);
+    runTicks(f, 1);
+    expect(p1.nextCheckpoint).toBe(3);
+    expect(p1.score).toBe(POINTS_CHECKPOINT + POINTS_CHECKPOINT_FIRST);
+  });
+
+  it('counts a forward pass when the edge of the car clips the gate beside the shortcut', () => {
+    const f = makeRaceState();
+    const { p1, track } = f;
+    const cp = track.checkpoints[3];
+    p1.nextCheckpoint = cp.index;
+    place(f, p1, cp.splineDist, 320);
+    p1.x += cp.nx * (cp.halfWidth + 5);
+    p1.y += cp.ny * (cp.halfWidth + 5);
+    runTicks(f, 1);
+    expect(Math.hypot(p1.x - cp.x, p1.y - cp.y)).toBeGreaterThan(cp.halfWidth);
+    expect(p1.nextCheckpoint).toBe(4);
+  });
+
+  it.each(['amiga_circuit', 'drawbridge_gorge'] as const)('advances the skipped gate once on an open %s cut', trackId => {
+    const f = makeRaceState(trackId);
+    const { track, p1, state } = f;
+    const lane = track.shortcuts[0];
+    const cp = track.checkpoints.find(c => c.splineDist > lane.entryDist && c.splineDist < lane.exitDist)!;
+    p1.nextCheckpoint = cp.index;
+    p1.totalCheckpoints = cp.index;
+    state.props.forEach(p => {
+      if (p.kind === 'shortcut_barrier') {
+        p.active = false;
+        p.respawnTimer = 15;
+      }
+    });
+    place(f, p1, lane.entryDist);
+    for (let i = 0; i < lane.points.length - 1; i++) {
+      const a = lane.points[i];
+      const b = lane.points[i + 1];
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      for (let j = 0; j < 60; j++) {
+        Object.assign(p1, {
+          x: a.x + (b.x - a.x) * j / 60, y: a.y + (b.y - a.y) * j / 60,
+          angle, vx: Math.cos(angle) * 220, vy: Math.sin(angle) * 220,
+        });
+        runTicks(f, 1);
+      }
+    }
+    expect(p1.nextCheckpoint).toBe(cp.index + 1);
+    expect(p1.splineDist).toBeCloseTo(lane.exitDist, -2);
+    expect(state.events.filter(e => e.type === 'checkpoint' && e.actorId === p1.id)).toHaveLength(1);
+  });
+
+  it('eliminates only beyond 950 px, resets a tight grid and ends on the fourth win', () => {
+    const f = makeRaceState('amiga_circuit', 'leash');
+    const { p1, p2, state } = f;
+    expect(GAME_MODES.leash).toMatchObject({ label: 'Pack Leash', shortLabel: 'LEASH' });
+    place(f, p1, 790);
+    place(f, p2, -159);
+    runTicks(f, 1);
+    expect(p2.alive).toBe(true);
+    for (let round = 1; round <= 4; round++) {
+      place(f, p1, 795);
+      place(f, p2, -160);
+      runTicks(f, 1);
+      expect(p2.eliminated).toBe(true);
+      expect(p2.alive).toBe(false);
+      expect(p1.score).toBe(100 * round);
+      expect(p1.roundWins).toBe(round);
+      if (round < 4) {
+        expect(state.arenaRoundTimer).toBeGreaterThan(0);
+        runTicks(f, 120);
+        expect(state.arenaRound).toBe(round + 1);
+        expect(state.cars.every(c => c.alive && !c.eliminated && c.hp === c.maxHp)).toBe(true);
+        expect(Math.hypot(p1.x - p2.x, p1.y - p2.y)).toBeLessThan(100);
+        expect(state.bullets).toHaveLength(0);
+      }
+    }
+    expect(state.phase).toBe('finished');
+    expect(state.winnerId).toBe(p1.id);
+  });
+
+  it('keeps wrecked racers out for the round and awards the highest score at timeout', () => {
+    const f = makeRaceState('slag_foundry', 'leash');
+    const { state, track, p1, p2 } = f;
+    const third = createCarState({ id: 'p3', name: 'AXEL', color: '#fff', isBot: false, slotIndex: 2, track });
+    state.cars.push(third);
+    p1.hp = 1;
+    state.mines.push({ id: 42, ownerId: p2.id, x: p1.x, y: p1.y, armTimer: 0, ttl: 10 });
+    runTicks(f, 150);
+    expect(p1.eliminated).toBe(true);
+    expect(p1.alive).toBe(false);
+    expect(state.arenaRound).toBe(1);
+    third.score = 200;
+    state.phaseTimer = DT;
+    runTicks(f, 1);
+    expect(state.phase).toBe('finished');
+    expect(state.winnerId).toBe(third.id);
+  });
+});
+
+describe('Class weapons and combat events', () => {
+  it('locks across the wider MG cone and leads a target moving sideways', () => {
+    function shot(vy: number) {
+      const f = makeRaceState();
+      Object.assign(f.p1, { x: 1200, y: 400, angle: 0 });
+      Object.assign(f.p2, { x: 1420, y: 470, angle: 0, vy });
+      runTicks(f, 1, drive({ fire: true }));
+      expect(f.p1.mgTargetId).toBe(f.p2.id);
+      return f.state.bullets[0].vy;
+    }
+    expect(shot(90)).toBeGreaterThan(shot(0) + 40);
+  });
+
+  it('uses a short five-pellet flak spread with heavy knockback and a 0.42s cooldown', () => {
+    const f = makeRaceState();
+    const { p1, p2, state } = f;
+    p1.carClass = 'heavy';
+    place(f, p1, 360);
+    place(f, p2, 448);
+    runTicks(f, 1, drive({ fire: true }));
+    expect(state.bullets).toHaveLength(5);
+    expect(state.bullets.every(b => b.flak && b.ttl < 0.25)).toBe(true);
+    expect(p1.mgCooldown).toBe(0.42);
+    runTicks(f, 5, drive({ fire: true }));
+    expect(p2.hp).toBe(100 - 5 * 7.5);
+    expect(p2.vx).toBeGreaterThan(300);
+    expect(p2.hitFlashTimer).toBeGreaterThan(0);
+    expect(state.events.filter(e => e.type === 'mg_fire')).toHaveLength(1);
+  });
+
+  it('charges 14 nitro for a bike dash, caps speed and blocks repeated taps for 0.9s', () => {
+    const f = makeRaceState();
+    const { p1, state } = f;
+    state.cars = [p1];
+    state.pickups = [];
+    p1.carClass = 'bike';
+    place(f, p1, 380, 475);
+    const boost = drive({ throttle: 1, boost: true });
+    runTicks(f, 1, boost);
+    expect(p1.nitro).toBeCloseTo(50 - 14 - 34 * DT);
+    expect(p1.lungeCooldown).toBe(0.9);
+    expect(Math.hypot(p1.vx, p1.vy)).toBeLessThanOrEqual(500);
+    runTicks(f, 1);
+    p1.vx = p1.vy = 0;
+    const before = p1.nitro;
+    runTicks(f, 1, boost);
+    expect(p1.nitro).toBeCloseTo(before - 34 * DT);
+    expect(p1.speed).toBeLessThan(20);
+    runTicks(f, 53);
+    p1.nitro = 13;
+    runTicks(f, 1, boost);
+    expect(p1.lungeCooldown).toBe(0);
+    runTicks(f, 1);
+    p1.nitro = 30;
+    runTicks(f, 1, boost);
+    expect(p1.lungeCooldown).toBe(0.9);
+  });
+
+  it.each(['balanced', 'heavy'] as const)('charges a supersonic ram against a %s car and enforces cooldown', victimClass => {
+    const f = makeRaceState();
+    const { p1, p2, state } = f;
+    state.pickups = [];
+    place(f, p1, 240, 450);
+    place(f, p2, 1400);
+    const boost = drive({ throttle: 1, boost: true });
+    runTicks(f, 22, boost);
+    expect(p1.supersonic).toBe(false);
+    runTicks(f, 1, boost);
+    expect(p1.supersonic).toBe(true);
+    place(f, p2, p1.raceProgress + 41);
+    p2.carClass = victimClass;
+    p2.hp = p2.maxHp = CAR_CLASSES[victimClass].maxHp;
+    runTicks(f, 1, boost);
+    expect(p2.hp).toBe(victimClass === 'heavy' ? 85 : 0);
+    expect(p2.alive).toBe(victimClass === 'heavy');
+    expect(p1.demoCooldown).toBe(3.5);
+    expect(p1.supersonic).toBe(false);
+    expect(state.events.some(e => e.type === 'supersonic_demo' && e.targetId === p2.id)).toBe(true);
+    expect(state.events.some(e => e.type === 'announce' && e.label === 'SUPERSONIC DEMO')).toBe(true);
+    runTicks(f, 25, boost);
+    expect(p1.supersonic).toBe(false);
+  });
+
+  it('credits a hard wall slam to the original rammer even after another hit', () => {
+    const f = makeRaceState();
+    const { p1, p2, state, track } = f;
+    const s = sampleSplineAtDistance(track, 420);
+    const edge = s.y - s.halfWidthL - s.shoulderL + CAR_CLASSES.balanced.radius;
+    Object.assign(p1, { x: s.x, y: edge + 43, angle: -Math.PI / 2, vy: -320 });
+    Object.assign(p2, { x: s.x, y: edge + 3, angle: 0 });
+    runTicks(f, 1);
+    expect(p2.lastRamTime).toBe(state.time);
+    expect(p2.lastRammedBy).toBe(p1.id);
+    p2.lastDamagedBy = 'other';
+    p2.hp = 27;
+    runTicks(f, 1);
+    expect(state.events.some(e => e.label === 'SLAMMED' && e.value === 28 && e.actorId === p1.id)).toBe(true);
+    expect(p2.alive).toBe(false);
+    expect(p1.kills).toBe(1);
+  });
+
+  it('does not award a wall slam after the 0.6s window', () => {
+    const f = makeRaceState();
+    const { p1, p2 } = f;
+    Object.assign(p2, {
+      x: 1300, y: 220, angle: -Math.PI / 2, vy: -330, lastRamTime: -0.6, lastRammedBy: p1.id,
+    });
+    runTicks(f, 1);
+    expect(p2.stats.wallHits).toBe(1);
+    expect(p2.hp).toBe(100);
+  });
+
+  it('keeps a head-on collision between two supersonic cars from becoming a demo', () => {
+    const f = makeRaceState();
+    const { p1, p2, state, ctx } = f;
+    Object.assign(p1, { x: 1300, y: 400, vx: 450, angle: 0, supersonicTimer: 0.38 });
+    Object.assign(p2, { x: 1348, y: 400, vx: -450, angle: Math.PI, supersonicTimer: 0.38 });
+    const boost = drive({ throttle: 1, boost: true });
+    stepSimulation(state, new Map([[p1.id, boost], [p2.id, boost]]), ctx);
+    expect(p1.alive && p2.alive).toBe(true);
+    expect(state.events.some(e => e.type === 'supersonic_demo')).toBe(false);
+  });
+
+  it('announces chained wrecks, expires the combo, then shuts down a surviving streak', () => {
+    const f = makeRaceState();
+    const { p1, p2, state } = f;
+    for (let i = 0; i < 4; i++) {
+      place(f, p2, 1200 + i * 200);
+      p2.alive = true;
+      p2.hp = 1;
+      state.mines.push({ id: 900 + i, ownerId: p1.id, x: p2.x, y: p2.y, armTimer: 0, ttl: 5 });
+      runTicks(f, 1);
+    }
+    expect(state.events.filter(e => e.type === 'announce').map(e => e.label)).toEqual([
+      'FIRST BLOOD', 'DOUBLE WRECK', 'TRIPLE WRECK', 'RAMPAGE',
+    ]);
+    expect(p1.combo).toBe(4);
+    runTicks(f, 242);
+    expect(p1.combo).toBe(0);
+    expect(p1.streak).toBe(4);
+    p1.hp = 1;
+    state.mines.push({ id: 1000, ownerId: p2.id, x: p1.x, y: p1.y, armTimer: 0, ttl: 5 });
+    runTicks(f, 1);
+    expect(p1.streak).toBe(0);
+    expect(state.events.some(e => e.type === 'announce' && e.label === 'SHUTDOWN')).toBe(true);
+  });
+});
+
+describe('Player-triggered hazards', () => {
+  it('starts a freight ambush by driving over the switch and credits the train takedown', () => {
+    const f = makeRaceState();
+    const { p1, p2, track, state } = f;
+    const tc = track.trainCrossing!;
+    const def = track.hazardSwitches[0];
+    const sw = state.hazardSwitches[0];
+    expect(Math.hypot(tc.x - def.x, tc.y - def.y)).toBeCloseTo(360, -1);
+    expect(evaluateTrainCrossing(tc, 4, sw).phase).toBe('clear');
+    Object.assign(p1, { x: def.x, y: def.y, angle: Math.PI });
+    Object.assign(p2, { x: tc.x, y: tc.y, angle: 0 });
+    runTicks(f, 1);
+    expect(sw).toMatchObject({ phase: 'warning', triggeredBy: 'p1', cooldown: def.cooldownSec });
+    expect(state.events.some(e => e.type === 'train_horn' && e.actorId === p1.id)).toBe(true);
+    runTicks(f, 60);
+    expect(evaluateTrainCrossing(tc, state.time, sw).active).toBe(true);
+    runTicks(f, 40);
+    expect(p2.alive).toBe(false);
+    expect(p1.kills).toBe(1);
+    expect(state.events.some(e => e.type === 'announce' && e.label === 'TRAIN TAKEDOWN' && e.actorId === p1.id)).toBe(true);
+    runTicks(f, 100);
+    expect(sw.phase).toBe('ready');
+    expect(sw.cooldown).toBeGreaterThan(0);
+    expect(state.events.filter(e => e.type === 'train_horn')).toHaveLength(1);
+    resetCarsForMatch(state, f.ctx);
+    expect(state.hazardSwitches[0]).toMatchObject({ phase: 'ready', cooldown: 0, triggeredBy: null });
+  });
+
+  it.each([1.5, 3.5])('checks train ram credit for a hit %s seconds before impact', age => {
+    const f = makeRaceState();
+    const { state, track, p1, p2 } = f;
+    const tc = track.trainCrossing!;
+    const def = track.hazardSwitches[0];
+    const rammer = createCarState({ id: 'p3', name: 'AXEL', color: '#fff', isBot: false, slotIndex: 2, track });
+    state.cars.push(rammer);
+    Object.assign(p1, { x: def.x, y: def.y, angle: Math.PI / 2 });
+    runTicks(f, 95);
+    Object.assign(p2, {
+      x: tc.x, y: tc.y, angle: 0, lastRammedBy: rammer.id, lastRamTime: state.time - age,
+    });
+    runTicks(f, 1);
+    expect(p2.alive).toBe(false);
+    expect(rammer.kills).toBe(age < 3 ? 1 : 0);
+    expect(p1.kills).toBe(age < 3 ? 0 : 1);
+  });
+
+  it('fires a real MG shot at the drawbridge switch and opens a deadly gap', () => {
+    const f = makeRaceState('drawbridge_gorge');
+    const { p1, p2, track, state } = f;
+    const db = track.drawbridge!;
+    const def = track.hazardSwitches[0];
+    const sw = state.hazardSwitches[0];
+    expect(Math.hypot(db.x - def.x, db.y - def.y)).toBeCloseTo(340, -1);
+    expect(evaluateDrawbridge(db, 5, sw).phase).toBe('closed');
+    Object.assign(p1, { x: def.x - 114, y: def.y, angle: 0 });
+    runTicks(f, 1, drive({ fire: true }));
+    runTicks(f, 5);
+    expect(sw).toMatchObject({ phase: 'warning', triggeredBy: p1.id });
+    expect(state.events.some(e => e.type === 'drawbridge_alarm')).toBe(true);
+    expect(state.bullets).toHaveLength(0);
+    runTicks(f, 96);
+    expect(evaluateDrawbridge(db, state.time, sw).gapDeadly).toBe(true);
+    Object.assign(p2, { x: db.x, y: db.y, angle: 0 });
+    runTicks(f, 1);
+    expect(p2.alive).toBe(false);
+    expect(state.events.some(e => e.type === 'water_splash' && e.targetId === p2.id)).toBe(true);
+  });
+
+  it('lets a pursuer clear the open bridge using the bypass ramp', () => {
+    const f = makeRaceState('drawbridge_gorge');
+    const { state, track, p1, p2 } = f;
+    const db = track.drawbridge!;
+    const def = track.hazardSwitches[0];
+    const ramp = db.bypassRamp;
+    Object.assign(p2, { x: def.x, y: def.y, angle: Math.PI / 2 });
+    runTicks(f, 130);
+    expect(evaluateDrawbridge(db, state.time, state.hazardSwitches[0]).gapDeadly).toBe(true);
+    Object.assign(p1, {
+      x: ramp.x, y: ramp.y, angle: ramp.angle,
+      vx: Math.cos(ramp.angle) * 325, vy: Math.sin(ramp.angle) * 325,
+    });
+    runTicks(f, 38, drive({ throttle: 1 }));
+    expect(p1.x).toBeGreaterThan(db.x + db.gapLength / 2);
+    expect(p1.alive).toBe(true);
+    expect(p1.stats.airTime).toBeGreaterThan(0.5);
+    expect(state.events.some(e => e.type === 'jump' && e.actorId === p1.id)).toBe(true);
+  });
+
+  it('swings the ladle for 1.3s, burns a 280 by 88 strip for 5s and lets shots reopen the crust', () => {
+    const f = makeRaceState('slag_foundry');
+    const { p1, p2, track, state } = f;
+    const def = track.hazardSwitches[0];
+    const sw = state.hazardSwitches[0];
+    const ladle = track.slagLadle!;
+    Object.assign(p1, { x: def.x, y: def.y, angle: Math.PI });
+    Object.assign(p2, { x: ladle.x + 120, y: ladle.y, angle: 0 });
+    runTicks(f, 1);
+    expect(sw.phase).toBe('warning');
+    expect(sw.activeTimer).toBeCloseTo(1.3);
+    const startAngle = sw.angle;
+    runTicks(f, 77);
+    expect(sw.angle).not.toBeCloseTo(startAngle);
+    expect(state.surfaceZones).toHaveLength(0);
+    runTicks(f, 1);
+    const z = state.surfaceZones[0];
+    expect(z).toMatchObject({ kind: 'slag', length: 280, width: 88, ownerId: p1.id, maxTtl: 5 });
+    expect(sw.phase).toBe('active');
+    runTicks(f, 60);
+    expect(p2.hp).toBeCloseTo(84);
+    expect(p2.burnTimer).toBeGreaterThan(0);
+    runTicks(f, 240);
+    expect(p2.hp).toBeCloseTo(20);
+    expect(z.kind).toBe('slag_crust');
+    state.bullets.push({ id: 1234, ownerId: p2.id, x: z.x - 110, y: z.y, vx: 100, vy: 0, ttl: 0.4 });
+    runTicks(f, 1);
+    expect(z).toMatchObject({ kind: 'slag', ownerId: p2.id, ttl: 5 });
+    expect(state.bullets).toHaveLength(0);
+    const hydrant = state.props.find(p => p.kind === 'hydrant' && Math.hypot(p.x - z.x, p.y - z.y) < 100)!;
+    Object.assign(p1, { x: hydrant.x + 4, y: hydrant.y });
+    runTicks(f, 1);
+    expect(hydrant.active).toBe(false);
+    expect(z.kind).toBe('steam');
+    expect(state.events.some(e => e.type === 'steam_puff' && e.label === 'STEAM BLAST!')).toBe(true);
+    expect(Math.hypot(p1.vx, p1.vy)).toBeGreaterThan(250);
+  });
+
+  it('grants 12% speed and 20% grip only inside the strip and respects its rotation', () => {
+    const f = makeRaceState('slag_foundry');
+    const { p1, p2, track } = f;
+    const ladle = track.slagLadle!;
+    const crust = {
+      id: 87, kind: 'slag_crust' as const, x: ladle.x, y: ladle.y, radius: 44,
+      length: 280, width: 88, angle: Math.PI / 2, ttl: 10, maxTtl: 10, ownerId: null,
+    };
+    for (const [car, dx, dy] of [[p1, 0, 75], [p2, 75, 0]] as const) {
+      Object.assign(car, { x: crust.x + dx, y: crust.y + dy, vx: 363, vy: 24, angle: 0 });
+      stepSingleCarMovement(car, drive({ throttle: 1 }), track, DT, 'clear', [crust]);
+    }
+    expect(p1.vx).toBeCloseTo(325 * 1.12);
+    expect(p1.vy).toBeCloseTo(24 * Math.exp(-10.5 * 1.2 * DT));
+    expect(p2.vx).toBeLessThan(363);
+    expect(p2.vy).toBeCloseTo(24 * Math.exp(-10.5 * DT));
+  });
+
+  it('keeps Foundry corners narrow, drifts on the conveyor and hits once per pendulum swing', () => {
+    const f = makeRaceState('slag_foundry');
+    const { track, p1, p2 } = f;
+    const widths = track.samples.flatMap(s => [s.halfWidthL, s.halfWidthR]);
+    expect(Math.min(...widths)).toBeGreaterThanOrEqual(92);
+    expect(Math.max(...widths)).toBeLessThanOrEqual(112);
+    const belt = track.conveyor!;
+    Object.assign(p1, { x: belt.x, y: belt.y, angle: belt.angle });
+    const pendulum = track.pendulum!;
+    const ball = evaluatePendulum(pendulum, DT);
+    const repeat = evaluatePendulum(pendulum, DT + pendulum.periodSec);
+    expect(repeat.x).toBeCloseTo(ball.x);
+    expect(repeat.y).toBeCloseTo(ball.y);
+    Object.assign(p2, { x: ball.x, y: ball.y });
+    runTicks(f, 1);
+    expect(p1.vy * Math.cos(belt.angle) - p1.vx * Math.sin(belt.angle)).toBeCloseTo(belt.push * DT);
+    expect(p2.hp).toBe(62);
+    expect(Math.hypot(p2.vx, p2.vy)).toBeGreaterThan(200);
+    runTicks(f, 1);
+    expect(p2.hp).toBe(62);
   });
 });
