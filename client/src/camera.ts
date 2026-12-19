@@ -140,13 +140,15 @@ export function updateDynamicCamera(
   let lookY = clamp(focusCar.vy * lookAheadScale, -210, 210);
 
   if (focusCar.alive && !track.isArena && focusCar.speed > 95) {
-    const peekDist = clamp(160 + focusCar.speed * 0.45, 160, 320);
-    const ahead = sampleSplineAtDistance(track, focusCar.splineDist + peekDist);
-    const peekDx = ahead.racingX - focusCar.x;
-    const peekDy = ahead.racingY - focusCar.y;
-    // Blend 30% of the upcoming racing-line apex direction into look-ahead
-    lookX = lookX * 0.72 + clamp(peekDx, -240, 240) * 0.34;
-    lookY = lookY * 0.72 + clamp(peekDy, -240, 240) * 0.34;
+    const here = sampleSplineAtDistance(track, focusCar.splineDist);
+    if (Math.hypot(here.x - focusCar.x, here.y - focusCar.y) < 260) {
+      const peekDist = clamp(160 + focusCar.speed * 0.45, 160, 320);
+      const ahead = sampleSplineAtDistance(track, focusCar.splineDist + peekDist);
+      const peekDx = ahead.racingX - focusCar.x;
+      const peekDy = ahead.racingY - focusCar.y;
+      lookX = lookX * 0.72 + clamp(peekDx, -240, 240) * 0.34;
+      lookY = lookY * 0.72 + clamp(peekDy, -240, 240) * 0.34;
+    }
   }
 
   const clampedCombatX = clamp(combatOffsetX, -95, 95);

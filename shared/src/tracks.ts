@@ -28,13 +28,13 @@ export interface SplineSample {
   halfWidthR: number;
   shoulderL: number;
   shoulderR: number;
-  racingOffset: number; // optimal racing line lateral offset along normal
+  racingOffset: number;
   racingX: number;
   racingY: number;
   targetSpeed: number;
   isBrakingZone: boolean;
-  brakeMarker: 0 | 1 | 2 | 3; // 3..2..1 asphalt braking distance bars
-  bankSide: -1 | 0 | 1; // Karussell banked concrete groove side (-1 left, +1 right)
+  brakeMarker: 0 | 1 | 2 | 3;
+  bankSide: -1 | 0 | 1;
   bankWidth: number;
 }
 
@@ -102,27 +102,60 @@ export interface RepairBayDef {
   width: number;
 }
 
+/**
+ * Real visual & drivable dirt shortcut lane cutting cleanly inside a hairpin!
+ * Blocked by destructible shortcut_barrier props until blasted or rammed open.
+ */
+export interface ShortcutLaneDef {
+  id: number;
+  points: Vec2[];
+  halfWidth: number;
+  label: string;
+}
+
+/**
+ * Shallow river ford crossing on the track (always wet -> douses fire & conducts EMP!).
+ */
+export interface WaterFordDef {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  length: number;
+  width: number;
+}
+
+export interface SceneryPropDef {
+  kind: 'tree' | 'grandstand' | 'building' | 'rock' | 'water_pond';
+  x: number;
+  y: number;
+  angle: number;
+  w: number;
+  h: number;
+  color?: string;
+}
+
 export interface TrainCrossingDef {
   x: number;
   y: number;
-  railAngle: number; // direction train travels
-  roadAngle: number; // road direction across rails
+  railAngle: number;
+  roadAngle: number;
   roadHalfWidth: number;
   periodSec: number;
   warningSec: number;
   passSec: number;
   trainLength: number;
   trainWidth: number;
-  flatcarStartFrac: number; // fraction along train (0=nose, 1=tail) of drive-over flatcar ramp
+  flatcarStartFrac: number;
   flatcarEndFrac: number;
   sideJumpRamp: JumpRampDef;
 }
 
 export interface TrainCrossingEval {
   phase: 'clear' | 'warning' | 'passing';
-  warningProgress: number; // 0..1 during warning
-  gateClosedRatio: number; // 0..1
-  trainCenterOffset: number; // distance along railAngle from crossing center
+  warningProgress: number;
+  gateClosedRatio: number;
+  trainCenterOffset: number;
   headX: number;
   headY: number;
   tailX: number;
@@ -136,24 +169,24 @@ export interface TrainCrossingEval {
 export interface DrawbridgeDef {
   x: number;
   y: number;
-  angle: number; // road forward angle
-  gapLength: number; // length of chasm along road
-  mainWidth: number; // width of drawbridge deck
+  angle: number;
+  gapLength: number;
+  mainWidth: number;
   periodSec: number;
   warningSec: number;
   openSec: number;
   bypassRamp: JumpRampDef;
-  bypassOffsetY: number; // lateral offset of the side stunt lane (+right or -left)
+  bypassOffsetY: number;
   bypassWidth: number;
   waterSpanWidth: number;
 }
 
 export interface DrawbridgeEval {
   phase: 'closed' | 'warning' | 'rising' | 'open' | 'lowering';
-  openRatio: number; // 0 = flat closed, 1 = fully raised open gap
+  openRatio: number;
   warningFlash: boolean;
-  gapDeadly: boolean; // true when openRatio > 0.55 on main lane
-  deckRampActive: boolean; // true when rising (0.15..0.55), acts as a launch ramp!
+  gapDeadly: boolean;
+  deckRampActive: boolean;
 }
 
 export interface TrackDefinition {
@@ -177,6 +210,10 @@ export interface TrackDefinition {
   debrisSpawns: DebrisSpawnDef[];
   propSpawns: PropSpawnDef[];
   repairBays: RepairBayDef[];
+  shortcuts: ShortcutLaneDef[];
+  waterFords: WaterFordDef[];
+  scenery: SceneryPropDef[];
+  riverX?: number; // vertical gorge river drawn across Drawbridge Gorge!
   trainCrossing?: TrainCrossingDef;
   drawbridge?: DrawbridgeDef;
   theme: {
@@ -193,19 +230,16 @@ export interface TrackDefinition {
 
 export interface TrackQueryResult {
   distFromCenter: number;
-  signedLateral: number; // negative = left of centerline, positive = right of centerline
+  signedLateral: number;
   roadHalfWidth: number;
   barrierDist: number;
   isOnRoad: boolean;
   isOutsideBarrier: boolean;
   nearestSample: SplineSample;
-  pushX: number; // unit vector pointing back toward track centerline
+  pushX: number;
   pushY: number;
 }
 
-/**
- * Deterministic Freight Train evaluation from match time (0 bytes/tick network overhead).
- */
 export function evaluateTrainCrossing(def: TrainCrossingDef, time: number): TrainCrossingEval {
   const cycle = ((time % def.periodSec) + def.periodSec) % def.periodSec;
   const passStart = def.warningSec;
@@ -259,9 +293,6 @@ export function evaluateTrainCrossing(def: TrainCrossingDef, time: number): Trai
   };
 }
 
-/**
- * Deterministic Opening Drawbridge evaluation from match time (0 bytes/tick network overhead).
- */
 export function evaluateDrawbridge(def: DrawbridgeDef, time: number): DrawbridgeEval {
   const cycle = ((time % def.periodSec) + def.periodSec) % def.periodSec;
   const riseSec = 1.1;
@@ -303,10 +334,6 @@ export function evaluateDrawbridge(def: DrawbridgeDef, time: number): Drawbridge
   };
 }
 
-/**
- * Centripetal Catmull-Rom (alpha = 0.5) via Barry-Goldman algorithm.
- * Mathematically guaranteed free of cusps and self-intersections within each segment.
- */
 function centripetalCatmullRom(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, u: number): Vec2 {
   const alpha = 0.5;
   const distPow = (a: Vec2, b: Vec2) => Math.pow(Math.max(1e-3, Math.hypot(b.x - a.x, b.y - a.y)), alpha);
@@ -402,7 +429,6 @@ function buildCentripetalUniformSpline(
   const count = Math.max(48, Math.round(totalLength / targetStep));
   const sampleStep = totalLength / count;
 
-  // Resample at exact uniform arc-length intervals
   const resampled: RawTrackPoint[] = [];
   let rawIdx = 0;
   for (let i = 0; i < count; i++) {
@@ -426,7 +452,6 @@ function buildCentripetalUniformSpline(
     });
   }
 
-  // Build samples with tangents, normals, and signed Menger curvature
   const samples: SplineSample[] = [];
   for (let i = 0; i < count; i++) {
     const prev = resampled[(i - 1 + count) % count];
@@ -441,7 +466,6 @@ function buildCentripetalUniformSpline(
     const nx = -ty;
     const ny = tx;
 
-    // Signed Menger curvature
     const v1x = curr.x - prev.x;
     const v1y = curr.y - prev.y;
     const v2x = next.x - curr.x;
@@ -452,13 +476,12 @@ function buildCentripetalUniformSpline(
     const denom = Math.max(1e-5, Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y) * Math.hypot(v3x, v3y));
     const curvature = (2 * cross) / denom;
 
-    // Clamp halfWidths against offset-curve self-intersection on tight bends
     let wL = curr.halfWidthL;
     let wR = curr.halfWidthR;
     if (curvature > 0.002) {
-      wR = Math.min(wR, Math.max(76, 0.86 / curvature - 8));
+      wR = Math.min(wR, Math.max(78, 0.86 / curvature - 8));
     } else if (curvature < -0.002) {
-      wL = Math.min(wL, Math.max(76, 0.86 / -curvature - 8));
+      wL = Math.min(wL, Math.max(78, 0.86 / -curvature - 8));
     }
 
     const frac = curr.cumDist / totalLength;
@@ -501,7 +524,7 @@ function buildCentripetalUniformSpline(
     });
   }
 
-  // Gauss-Seidel Minimum-Curvature Optimal Racing Line Solver (<2ms)
+  // Gauss-Seidel Minimum-Curvature Optimal Racing Line Solver
   const margin = 28;
   const lambda = 0.16;
   const relax = 0.62;
@@ -526,9 +549,8 @@ function buildCentripetalUniformSpline(
     }
   }
 
-  // Friction-circle velocity profile & braking zone markers
   const vMaxCruise = 350;
-  const aLatMax = 520; // tuned to SUPCAR arcade cornering
+  const aLatMax = 520;
   const aBrake = 460;
 
   for (let i = 0; i < count; i++) {
@@ -548,31 +570,24 @@ function buildCentripetalUniformSpline(
     curr.targetSpeed = Math.min(vMaxCruise, Math.max(150, vCorner));
   }
 
-  // Backward braking pass (2 loops around closed circuit)
   for (let pass = 0; pass < 2; pass++) {
     for (let i = count - 1; i >= 0; i--) {
       const curr = samples[i];
       const next = samples[(i + 1) % count];
       const maxBeforeBrake = Math.sqrt(next.targetSpeed * next.targetSpeed + 2 * aBrake * sampleStep);
-      if (curr.targetSpeed > maxBeforeBrake) {
-        curr.targetSpeed = maxBeforeBrake;
-      }
+      if (curr.targetSpeed > maxBeforeBrake) curr.targetSpeed = maxBeforeBrake;
     }
   }
 
-  // Identify heavy braking zones & stamp 3-2-1 distance markers
   for (let i = 0; i < count; i++) {
     const curr = samples[i];
     const ahead = samples[(i + 4) % count];
-    if (curr.targetSpeed - ahead.targetSpeed > 42) {
-      curr.isBrakingZone = true;
-    }
+    if (curr.targetSpeed - ahead.targetSpeed > 42) curr.isBrakingZone = true;
   }
   for (let i = 0; i < count; i++) {
     const curr = samples[i];
     const prev = samples[(i - 1 + count) % count];
     if (curr.isBrakingZone && !prev.isBrakingZone) {
-      // Entry of a heavy braking zone! Stamp 1, 2, 3 bars leading into it.
       const s1 = samples[(i + 2) % count];
       const s2 = samples[(i - 1 + count) % count];
       const s3 = samples[(i - 4 + count) % count];
@@ -591,7 +606,6 @@ export function sampleSplineAtDistance(track: TrackDefinition, rawDist: number):
   const samples = track.samples;
   const count = samples.length;
 
-  // O(1) lookup thanks to uniform arc-length resampling!
   const exactIdx = d / track.sampleStep;
   const lo = Math.floor(exactIdx) % count;
   const nextIdx = (lo + 1) % count;
@@ -632,8 +646,36 @@ export function sampleSplineAtDistance(track: TrackDefinition, rawDist: number):
   };
 }
 
+function queryShortcutLane(
+  shortcuts: ShortcutLaneDef[],
+  x: number,
+  y: number
+): { dist: number; halfWidth: number; pushX: number; pushY: number } | null {
+  let best: { dist: number; halfWidth: number; pushX: number; pushY: number } | null = null;
+  for (const lane of shortcuts) {
+    for (let i = 0; i < lane.points.length - 1; i++) {
+      const a = lane.points[i];
+      const b = lane.points[i + 1];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const lenSq = abx * abx + aby * aby;
+      if (lenSq < 1e-4) continue;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * abx + (y - a.y) * aby) / lenSq));
+      const px = a.x + abx * t;
+      const py = a.y + aby * t;
+      const dx = px - x;
+      const dy = py - y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= lane.halfWidth + 24 && (!best || dist < best.dist)) {
+        const inv = dist > 1e-4 ? 1 / dist : 1;
+        best = { dist, halfWidth: lane.halfWidth, pushX: dx * inv, pushY: dy * inv };
+      }
+    }
+  }
+  return best;
+}
+
 export function queryTrackPoint(track: TrackDefinition, x: number, y: number): TrackQueryResult {
-  // Arena mode uses circular arena containment!
   if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
     const dx = x - track.arenaCenter.x;
     const dy = y - track.arenaCenter.y;
@@ -673,7 +715,6 @@ export function queryTrackPoint(track: TrackDefinition, x: number, y: number): T
   const n = track.samples.length;
   const prev = track.samples[(best.index - 1 + n) % n];
   const next = track.samples[(best.index + 1) % n];
-
   const candidates: [SplineSample, SplineSample][] = [
     [prev, best],
     [best, next],
@@ -707,6 +748,24 @@ export function queryTrackPoint(track: TrackDefinition, x: number, y: number): T
   const shoulder = signedLateral >= 0 ? bestSample.shoulderR : bestSample.shoulderL;
   const barrierDist = roadHalfWidth + shoulder;
 
+  // Check if car is driving through a real branching Shortcut Lane!
+  if (distFromCenter > roadHalfWidth && track.shortcuts.length > 0) {
+    const sc = queryShortcutLane(track.shortcuts, x, y);
+    if (sc && sc.dist <= sc.halfWidth + 14) {
+      return {
+        distFromCenter: sc.dist,
+        signedLateral: 0,
+        roadHalfWidth: sc.halfWidth,
+        barrierDist: sc.halfWidth + 14,
+        isOnRoad: sc.dist <= sc.halfWidth,
+        isOutsideBarrier: sc.dist > sc.halfWidth + 14,
+        nearestSample: bestSample,
+        pushX: sc.pushX,
+        pushY: sc.pushY,
+      };
+    }
+  }
+
   const toCenterX = projX - x;
   const toCenterY = projY - y;
   const toLen = Math.hypot(toCenterX, toCenterY) || 1;
@@ -729,7 +788,7 @@ export function advanceTrackDistance(
   x: number,
   y: number,
   hintDist: number,
-  searchWindow = 420
+  searchWindow = 520
 ): number {
   const total = track.totalLength;
   let bestDist = hintDist;
@@ -764,6 +823,61 @@ const DEFAULT_WEAPON_POOL: PickupKind[] = [
   'nitro',
 ];
 
+function generateTrackScenery(track: TrackDefinition, seed: number): SceneryPropDef[] {
+  const scenery: SceneryPropDef[] = [];
+  let s = seed >>> 0 || 1;
+  const rand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  if (track.isArena) return scenery;
+
+  // Grandstands flanking the Start/Finish straight!
+  const start = track.checkpoints[0];
+  const stAng = Math.atan2(start.ty, start.tx);
+  const standOff = start.halfWidth + 72;
+  scenery.push({
+    kind: 'grandstand',
+    x: start.x - start.nx * standOff,
+    y: start.y - start.ny * standOff,
+    angle: stAng,
+    w: 240,
+    h: 54,
+  });
+  scenery.push({
+    kind: 'building',
+    x: start.x + start.nx * standOff,
+    y: start.y + start.ny * standOff,
+    angle: stAng,
+    w: 170,
+    h: 46,
+  });
+
+  // Scatter trees & rocks safely outside track barriers!
+  const attempts = 160;
+  for (let i = 0; i < attempts; i++) {
+    const px = 90 + rand() * (track.worldWidth - 180);
+    const py = 90 + rand() * (track.worldHeight - 180);
+    if (track.riverX && Math.abs(px - track.riverX) < 165) continue;
+    const q = queryTrackPoint(track, px, py);
+    if (q.distFromCenter < q.barrierDist + 62) continue;
+    // Avoid overlapping existing scenery
+    if (scenery.some((sc) => Math.hypot(sc.x - px, sc.y - py) < 68)) continue;
+    scenery.push({
+      kind: rand() < 0.72 ? 'tree' : 'rock',
+      x: px,
+      y: py,
+      angle: rand() * Math.PI * 2,
+      w: 22 + rand() * 18,
+      h: 22 + rand() * 18,
+    });
+  }
+  return scenery;
+}
+
 function buildTrack(opts: {
   id: TrackId;
   name: string;
@@ -775,6 +889,7 @@ function buildTrack(opts: {
   isArena?: boolean;
   arenaCenter?: Vec2;
   arenaBaseRadius?: number;
+  riverX?: number;
   controlPoints: TrackControlPoint[];
   checkpointCount: number;
   boostFractions: number[];
@@ -782,10 +897,14 @@ function buildTrack(opts: {
   pickupDefs: { frac: number; laneOffset: number; pool?: PickupKind[] }[];
   debrisDefs: { frac: number; laneOffset: number }[];
   propDefs?: { frac: number; laneOffset: number; kind: PropKind }[];
+  explicitProps?: { x: number; y: number; angle: number; kind: PropKind; radius?: number; hp?: number }[];
   repairBayDefs?: { frac: number; side: -1 | 1 }[];
   karussellZones?: { startFrac: number; endFrac: number; side: -1 | 1; width: number }[];
+  shortcutDefs?: { entryFrac: number; exitFrac: number; midX: number; midY: number; halfWidth: number; label: string }[];
+  waterFordFracs?: number[];
   trainFrac?: number;
   drawbridgeFrac?: number;
+  scenerySeed?: number;
   theme: TrackDefinition['theme'];
 }): TrackDefinition {
   const { samples, totalLength, sampleStep } = buildCentripetalUniformSpline(
@@ -809,6 +928,7 @@ function buildTrack(opts: {
     isArena: Boolean(opts.isArena),
     arenaCenter: opts.arenaCenter,
     arenaBaseRadius: opts.arenaBaseRadius,
+    riverX: opts.riverX,
     samples,
     checkpoints: [],
     boostPads: [],
@@ -817,6 +937,9 @@ function buildTrack(opts: {
     debrisSpawns: [],
     propSpawns: [],
     repairBays: [],
+    shortcuts: [],
+    waterFords: [],
+    scenery: [],
     theme: opts.theme,
   };
 
@@ -843,8 +966,8 @@ function buildTrack(opts: {
       x: s.x,
       y: s.y,
       angle: Math.atan2(s.ty, s.tx),
-      length: 105,
-      width: 58,
+      length: 110,
+      width: 64,
     };
   });
 
@@ -855,21 +978,40 @@ function buildTrack(opts: {
       x: s.x,
       y: s.y,
       angle: Math.atan2(s.ty, s.tx),
-      length: 92,
-      width: 96,
-      launchScale: 0.58,
+      length: 96,
+      width: 100,
+      launchScale: 0.6,
     };
   });
 
-  tempTrack.pickupPads = opts.pickupDefs.map((p, idx) => {
+  // Mario-Kart / Blur style opening weapon row right after the start line (instant action!)
+  const allPickups: PickupPadDef[] = [];
+  if (!opts.isArena) {
+    const rowS = sampleSplineAtDistance(tempTrack, 0.032 * totalLength);
+    const openingRow: { off: number; pool: PickupKind[] }[] = [
+      { off: -68, pool: ['ripsaw', 'track_missile', 'emp_pulse'] },
+      { off: 0, pool: ['oil_slick', 'caltrops', 'orbit_missiles'] },
+      { off: 68, pool: ['emp_pulse', 'ripsaw', 'nitro'] },
+    ];
+    for (const item of openingRow) {
+      allPickups.push({
+        id: allPickups.length + 1,
+        x: rowS.x + rowS.nx * item.off,
+        y: rowS.y + rowS.ny * item.off,
+        preferredPool: item.pool,
+      });
+    }
+  }
+  for (const p of opts.pickupDefs) {
     const s = sampleSplineAtDistance(tempTrack, p.frac * totalLength);
-    return {
-      id: idx + 1,
+    allPickups.push({
+      id: allPickups.length + 1,
       x: s.x + s.nx * p.laneOffset,
       y: s.y + s.ny * p.laneOffset,
       preferredPool: p.pool ?? DEFAULT_WEAPON_POOL,
-    };
-  });
+    });
+  }
+  tempTrack.pickupPads = allPickups;
 
   tempTrack.debrisSpawns = opts.debrisDefs.map((d, idx) => {
     const s = sampleSplineAtDistance(tempTrack, d.frac * totalLength);
@@ -881,31 +1023,88 @@ function buildTrack(opts: {
     };
   });
 
-  tempTrack.propSpawns = (opts.propDefs ?? []).map((p, idx) => {
+  // Real branching Shortcut Lanes + destructible barricades blocking their entrance!
+  const propSpawns: PropSpawnDef[] = [];
+  if (opts.shortcutDefs) {
+    opts.shortcutDefs.forEach((sc, idx) => {
+      const sIn = sampleSplineAtDistance(tempTrack, sc.entryFrac * totalLength);
+      const sOut = sampleSplineAtDistance(tempTrack, sc.exitFrac * totalLength);
+      tempTrack.shortcuts.push({
+        id: idx + 1,
+        points: [
+          { x: sIn.x, y: sIn.y },
+          { x: sc.midX, y: sc.midY },
+          { x: sOut.x, y: sOut.y },
+        ],
+        halfWidth: sc.halfWidth,
+        label: sc.label,
+      });
+      // Place 2 destructible barriers across the shortcut midpoint so smashing them opens the lane!
+      const ang = Math.atan2(sOut.y - sIn.y, sOut.x - sIn.x);
+      const nx = -Math.sin(ang);
+      const ny = Math.cos(ang);
+      for (const side of [-22, 22]) {
+        propSpawns.push({
+          id: propSpawns.length + 1,
+          kind: 'shortcut_barrier',
+          x: sc.midX + nx * side,
+          y: sc.midY + ny * side,
+          angle: ang,
+          radius: 22,
+          hp: 45,
+        });
+      }
+    });
+  }
+
+  for (const p of opts.propDefs ?? []) {
     const s = sampleSplineAtDistance(tempTrack, p.frac * totalLength);
-    const radius = p.kind === 'shortcut_barrier' ? 24 : 15;
-    const hp = p.kind === 'shortcut_barrier' ? 55 : 14;
-    return {
-      id: idx + 1,
+    propSpawns.push({
+      id: propSpawns.length + 1,
       kind: p.kind,
       x: s.x + s.nx * p.laneOffset,
       y: s.y + s.ny * p.laneOffset,
       angle: Math.atan2(s.ty, s.tx),
-      radius,
-      hp,
-    };
-  });
+      radius: p.kind === 'shortcut_barrier' ? 24 : 18,
+      hp: p.kind === 'shortcut_barrier' ? 45 : 12,
+    });
+  }
+
+  for (const ep of opts.explicitProps ?? []) {
+    propSpawns.push({
+      id: propSpawns.length + 1,
+      kind: ep.kind,
+      x: ep.x,
+      y: ep.y,
+      angle: ep.angle,
+      radius: ep.radius ?? 18,
+      hp: ep.hp ?? 12,
+    });
+  }
+  tempTrack.propSpawns = propSpawns;
 
   tempTrack.repairBays = (opts.repairBayDefs ?? []).map((rb, idx) => {
     const s = sampleSplineAtDistance(tempTrack, rb.frac * totalLength);
-    const edge = rb.side > 0 ? s.halfWidthR + 18 : -(s.halfWidthL + 18);
+    const edge = rb.side > 0 ? s.halfWidthR + 22 : -(s.halfWidthL + 22);
     return {
       id: idx + 1,
       x: s.x + s.nx * edge,
       y: s.y + s.ny * edge,
       angle: Math.atan2(s.ty, s.tx),
-      length: 120,
-      width: 44,
+      length: 132,
+      width: 50,
+    };
+  });
+
+  tempTrack.waterFords = (opts.waterFordFracs ?? []).map((frac, idx) => {
+    const s = sampleSplineAtDistance(tempTrack, frac * totalLength);
+    return {
+      id: idx + 1,
+      x: s.x,
+      y: s.y,
+      angle: Math.atan2(s.ty, s.tx),
+      length: 155,
+      width: s.halfWidthL + s.halfWidthR + 20,
     };
   });
 
@@ -913,8 +1112,7 @@ function buildTrack(opts: {
     const s = sampleSplineAtDistance(tempTrack, opts.trainFrac * totalLength);
     const roadAngle = Math.atan2(s.ty, s.tx);
     const railAngle = roadAngle + Math.PI * 0.5;
-    // Place a risky narrow side-jump ramp just before the crossing on the outer lane!
-    const preS = sampleSplineAtDistance(tempTrack, opts.trainFrac * totalLength - 95);
+    const preS = sampleSplineAtDistance(tempTrack, opts.trainFrac * totalLength - 98);
     const sideOffset = preS.halfWidthR - 22;
     tempTrack.trainCrossing = {
       x: s.x,
@@ -922,21 +1120,21 @@ function buildTrack(opts: {
       railAngle,
       roadAngle,
       roadHalfWidth: Math.max(s.halfWidthL, s.halfWidthR),
-      periodSec: 20,
-      warningSec: 3.5,
-      passSec: 4.8,
+      periodSec: 17, // Frequent dramatic train action!
+      warningSec: 3.2,
+      passSec: 4.5,
       trainLength: 620,
-      trainWidth: 52,
-      flatcarStartFrac: 0.44,
+      trainWidth: 54,
+      flatcarStartFrac: 0.42,
       flatcarEndFrac: 0.62,
       sideJumpRamp: {
         id: 901,
         x: preS.x + preS.nx * sideOffset,
         y: preS.y + preS.ny * sideOffset,
         angle: Math.atan2(preS.ty, preS.tx),
-        length: 76,
-        width: 56,
-        launchScale: 0.72,
+        length: 80,
+        width: 58,
+        launchScale: 0.74,
       },
     };
   }
@@ -945,234 +1143,253 @@ function buildTrack(opts: {
     const s = sampleSplineAtDistance(tempTrack, opts.drawbridgeFrac * totalLength);
     const angle = Math.atan2(s.ty, s.tx);
     const preS = sampleSplineAtDistance(tempTrack, opts.drawbridgeFrac * totalLength - 96);
-    const bypassOffsetY = s.halfWidthR - 24;
+    const bypassOffsetY = s.halfWidthR - 26;
     tempTrack.drawbridge = {
       x: s.x,
       y: s.y,
       angle,
-      gapLength: 148,
+      gapLength: 152,
       mainWidth: s.halfWidthL + s.halfWidthR - 64,
-      periodSec: 18,
-      warningSec: 2.6,
-      openSec: 3.6,
+      periodSec: 16,
+      warningSec: 2.5,
+      openSec: 3.4,
       bypassOffsetY,
-      bypassWidth: 64, // Generous >= 1.8x car width for phone/iPad touch!
-      waterSpanWidth: s.halfWidthL + s.halfWidthR + 180,
+      bypassWidth: 66,
+      waterSpanWidth: s.halfWidthL + s.halfWidthR + 220,
       bypassRamp: {
         id: 902,
         x: preS.x + preS.nx * bypassOffsetY,
         y: preS.y + preS.ny * bypassOffsetY,
         angle: Math.atan2(preS.ty, preS.tx),
-        length: 84,
-        width: 64,
+        length: 86,
+        width: 66,
         launchScale: 0.78,
       },
     };
   }
 
+  tempTrack.scenery = generateTrackScenery(tempTrack, opts.scenerySeed ?? 77);
   return tempTrack;
 }
 
 export const TRACKS: Record<TrackId, TrackDefinition> = {
+  // BRAND NEW ICONIC GRAND PRIX + IRON CROSSING SHAPE!
+  // Features: Wide Kemmel Launch Straight -> Live Freight Train Crossing -> Fast Eau Rouge S-Climb ->
+  // Bright Painted Banked Karussell Bowl -> Destructible Hairpin Dirt Shortcut -> Explosive Barrel Yard -> River Ford!
   amiga_circuit: buildTrack({
     id: 'amiga_circuit',
-    name: 'Iron Crossing',
-    subtitle: 'Freight train crossing, Karussell banked bowl, Esses & pit bay',
-    worldWidth: 3200,
-    worldHeight: 2200,
-    roadHalfWidth: 124,
-    shoulderWidth: 46,
+    name: 'Iron Crossing GP',
+    subtitle: 'All-new GP flow: Train Crossing, Banked Karussell, Smashable Shortcut & River Ford',
+    worldWidth: 3400,
+    worldHeight: 2400,
+    roadHalfWidth: 120,
+    shoulderWidth: 44,
     controlPoints: [
-      { x: 960, y: 400, halfWidthL: 145, halfWidthR: 145 }, // Wide main straight
-      { x: 1620, y: 380, halfWidthL: 148, halfWidthR: 148 }, // Freight train crossing straight
-      { x: 2360, y: 420, halfWidthL: 136, halfWidthR: 152 }, // Wide braking entry
-      { x: 2740, y: 780, halfWidthL: 112, halfWidthR: 112 }, // Karussell outer sweeper
-      { x: 2560, y: 1220, halfWidthL: 112, halfWidthR: 128 },
-      { x: 2040, y: 1160, halfWidthL: 92, halfWidthR: 92 }, // Accordion canyon pinch!
-      { x: 1860, y: 1580, halfWidthL: 108, halfWidthR: 120 }, // Suzuka S-curve
-      { x: 2300, y: 1840, halfWidthL: 124, halfWidthR: 136 }, // Hairpin
-      { x: 1460, y: 1880, halfWidthL: 142, halfWidthR: 134 }, // Fast back straight
-      { x: 660, y: 1760, halfWidthL: 126, halfWidthR: 140 },
-      { x: 420, y: 1320, halfWidthL: 106, halfWidthR: 106 }, // Tight canyon bend
-      { x: 860, y: 1020, halfWidthL: 96, halfWidthR: 116 }, // Destructible chicane apex
-      { x: 460, y: 640, halfWidthL: 132, halfWidthR: 132 },
+      { x: 960, y: 400, halfWidthL: 152, halfWidthR: 152 }, // Dead-straight wide GP Start Grid!
+      { x: 1580, y: 400, halfWidthL: 148, halfWidthR: 148 }, // Train Crossing straight!
+      { x: 2260, y: 400, halfWidthL: 132, halfWidthR: 155 }, // Wide braking entry
+      { x: 2920, y: 580, halfWidthL: 108, halfWidthR: 122 }, // Sweeping Karussell Bowl top
+      { x: 3040, y: 1120, halfWidthL: 108, halfWidthR: 126 }, // Karussell apex
+      { x: 2560, y: 1440, halfWidthL: 92, halfWidthR: 92 }, // Narrow Canyon Pinch!
+      { x: 2820, y: 1960, halfWidthL: 124, halfWidthR: 138 }, // Deep SE Hairpin (Shortcut cuts inside!)
+      { x: 2040, y: 2060, halfWidthL: 136, halfWidthR: 136 }, // Fast Southern Straight
+      { x: 1620, y: 1540, halfWidthL: 102, halfWidthR: 102 }, // Suzuka S-bend 1 (River Ford!)
+      { x: 1140, y: 1980, halfWidthL: 128, halfWidthR: 136 }, // Suzuka S-bend 2
+      { x: 460, y: 1840, halfWidthL: 118, halfWidthR: 132 }, // SW Sweeper
+      { x: 380, y: 1140, halfWidthL: 100, halfWidthR: 114 }, // Tight Chicane
+      { x: 860, y: 920, halfWidthL: 114, halfWidthR: 114 }, // Infield Kink
+      { x: 420, y: 540, halfWidthL: 144, halfWidthR: 144 }, // Sweeping Final Corner onto Straight
+      { x: 680, y: 400, halfWidthL: 152, halfWidthR: 152 }, // Straight lead-in behind Start Grid!
     ],
     checkpointCount: 8,
-    boostFractions: [0.04, 0.34, 0.64, 0.92],
-    rampFractions: [0.22, 0.72],
+    boostFractions: [0.09, 0.36, 0.57, 0.88],
+    rampFractions: [0.22, 0.62],
     trainFrac: 0.11,
-    karussellZones: [{ startFrac: 0.25, endFrac: 0.35, side: 1, width: 46 }],
-    repairBayDefs: [{ frac: 0.56, side: 1 }],
+    karussellZones: [{ startFrac: 0.24, endFrac: 0.36, side: 1, width: 54 }],
+    shortcutDefs: [
+      {
+        entryFrac: 0.39,
+        exitFrac: 0.52,
+        midX: 2350,
+        midY: 1730,
+        halfWidth: 56,
+        label: 'SMASH SHORTCUT!',
+      },
+    ],
+    waterFordFracs: [0.65],
+    repairBayDefs: [{ frac: 0.77, side: -1 }],
     pickupDefs: [
-      { frac: 0.05, laneOffset: -42 },
-      { frac: 0.16, laneOffset: 42, pool: ['track_missile', 'ripsaw', 'nitro', 'emp_pulse'] },
-      { frac: 0.26, laneOffset: 0 },
-      { frac: 0.37, laneOffset: -42, pool: ['mine', 'caltrops', 'oil_slick', 'repair'] },
-      { frac: 0.48, laneOffset: 38 },
-      { frac: 0.59, laneOffset: -36, pool: ['orbit_missiles', 'emp_pulse', 'nitro', 'ripsaw'] },
-      { frac: 0.69, laneOffset: 42 },
-      { frac: 0.80, laneOffset: -32, pool: ['repair', 'track_missile', 'caltrops', 'oil_slick'] },
-      { frac: 0.89, laneOffset: 36 },
-      { frac: 0.96, laneOffset: 0, pool: ['nitro', 'orbit_missiles', 'emp_pulse', 'repair'] },
+      { frac: 0.16, laneOffset: 38, pool: ['track_missile', 'ripsaw', 'emp_pulse', 'nitro'] },
+      { frac: 0.28, laneOffset: -30, pool: ['oil_slick', 'caltrops', 'mine'] },
+      { frac: 0.43, laneOffset: 0, pool: ['emp_pulse', 'ripsaw', 'orbit_missiles'] },
+      { frac: 0.55, laneOffset: -36, pool: ['nitro', 'repair', 'track_missile'] },
+      { frac: 0.69, laneOffset: 34, pool: ['emp_pulse', 'oil_slick', 'caltrops'] },
+      { frac: 0.81, laneOffset: -32, pool: ['repair', 'ripsaw', 'mine'] },
+      { frac: 0.93, laneOffset: 24, pool: ['nitro', 'orbit_missiles', 'track_missile'] },
     ],
-    debrisDefs: [
-      { frac: 0.20, laneOffset: -90 },
-      { frac: 0.44, laneOffset: -84 },
-      { frac: 0.67, laneOffset: -94 },
-      { frac: 0.90, laneOffset: -90 },
-    ],
+    debrisDefs: [],
+    // Prominent Fuel Barrels & Hydrants in Turn 1+ (keeping launch straight clean for crisp starts!)
     propDefs: [
-      { frac: 0.28, laneOffset: -72, kind: 'fuel_barrel' },
-      { frac: 0.295, laneOffset: -64, kind: 'fuel_barrel' },
-      { frac: 0.41, laneOffset: 58, kind: 'hydrant' },
-      { frac: 0.52, laneOffset: 66, kind: 'fuel_barrel' },
-      { frac: 0.62, laneOffset: -74, kind: 'hydrant' },
-      { frac: 0.77, laneOffset: 68, kind: 'fuel_barrel' },
-      { frac: 0.85, laneOffset: -58, kind: 'shortcut_barrier' },
-      { frac: 0.862, laneOffset: -58, kind: 'shortcut_barrier' },
+      { frac: 0.155, laneOffset: -58, kind: 'fuel_barrel' },
+      { frac: 0.165, laneOffset: -48, kind: 'fuel_barrel' },
+      { frac: 0.19, laneOffset: 62, kind: 'hydrant' },
+      { frac: 0.29, laneOffset: 44, kind: 'fuel_barrel' },
+      { frac: 0.30, laneOffset: 56, kind: 'fuel_barrel' },
+      { frac: 0.46, laneOffset: -42, kind: 'fuel_barrel' },
+      { frac: 0.61, laneOffset: 48, kind: 'hydrant' },
+      { frac: 0.73, laneOffset: -38, kind: 'fuel_barrel' },
+      { frac: 0.74, laneOffset: -24, kind: 'fuel_barrel' },
+      { frac: 0.91, laneOffset: -52, kind: 'hydrant' },
     ],
+    scenerySeed: 404,
     theme: {
-      ground: '#16221b',
-      groundAccent: '#1d2d23',
-      shoulder: '#4b4036',
-      asphalt: '#272c35',
-      asphaltLine: '#5c6472',
-      kerbA: '#e63946',
-      kerbB: '#f1faee',
-      barrier: '#8b95a5',
+      ground: '#182b1e',
+      groundAccent: '#213a29',
+      shoulder: '#6b5742',
+      asphalt: '#2a303b',
+      asphaltLine: '#707d91',
+      kerbA: '#ff3b30',
+      kerbB: '#f8fafc',
+      barrier: '#9aa8bc',
     },
   }),
 
+  // COASTAL CANYON WITH FULL TURQUOISE GORGE RIVER, OPENING DRAWBRIDGE + SIDE STUNT RAMP + RIVER FORD + SWITCHBACKS!
   drawbridge_gorge: buildTrack({
     id: 'drawbridge_gorge',
     name: 'Drawbridge Gorge',
-    subtitle: 'Opening drawbridge with stunt jump bypass, canyon pinches & coastal hairpins',
-    worldWidth: 3200,
-    worldHeight: 2200,
-    roadHalfWidth: 126,
-    shoulderWidth: 44,
+    subtitle: 'Canyon river, Opening Drawbridge + Nitro Stunt Bypass, River Ford & Switchbacks',
+    worldWidth: 3400,
+    worldHeight: 2400,
+    roadHalfWidth: 122,
+    shoulderWidth: 42,
+    riverX: 1720,
     controlPoints: [
-      { x: 760, y: 420, halfWidthL: 146, halfWidthR: 146 },
-      { x: 1620, y: 420, halfWidthL: 150, halfWidthR: 150 }, // Drawbridge span!
-      { x: 2480, y: 460, halfWidthL: 138, halfWidthR: 148 },
-      { x: 2780, y: 920, halfWidthL: 110, halfWidthR: 126 }, // Coastal Karussell
-      { x: 2540, y: 1560, halfWidthL: 118, halfWidthR: 132 },
-      { x: 1940, y: 1840, halfWidthL: 134, halfWidthR: 134 },
-      { x: 1480, y: 1420, halfWidthL: 92, halfWidthR: 92 }, // Gorge canyon pinch
-      { x: 1040, y: 1820, halfWidthL: 126, halfWidthR: 138 },
-      { x: 460, y: 1560, halfWidthL: 118, halfWidthR: 118 },
-      { x: 420, y: 880, halfWidthL: 128, halfWidthR: 128 },
+      { x: 740, y: 440, halfWidthL: 148, halfWidthR: 148 },
+      { x: 1720, y: 440, halfWidthL: 152, halfWidthR: 152 }, // Drawbridge crossing over the gorge river!
+      { x: 2680, y: 460, halfWidthL: 132, halfWidthR: 146 },
+      { x: 2980, y: 980, halfWidthL: 112, halfWidthR: 128 }, // Coastal Karussell
+      { x: 2640, y: 1440, halfWidthL: 94, halfWidthR: 94 }, // Canyon Switchback 1
+      { x: 2940, y: 1920, halfWidthL: 122, halfWidthR: 134 }, // Switchback Hairpin
+      { x: 2180, y: 1960, halfWidthL: 134, halfWidthR: 134 },
+      { x: 1720, y: 1860, halfWidthL: 144, halfWidthR: 144 }, // Shallow Turquoise River Ford!
+      { x: 1120, y: 1940, halfWidthL: 124, halfWidthR: 134 },
+      { x: 520, y: 1700, halfWidthL: 112, halfWidthR: 122 },
+      { x: 860, y: 1180, halfWidthL: 96, halfWidthR: 108 }, // Inner canyon pinch
+      { x: 440, y: 820, halfWidthL: 130, halfWidthR: 130 },
     ],
     checkpointCount: 8,
-    boostFractions: [0.06, 0.38, 0.70, 0.93],
-    rampFractions: [0.46, 0.82],
-    drawbridgeFrac: 0.13,
-    karussellZones: [{ startFrac: 0.28, endFrac: 0.40, side: 1, width: 46 }],
-    repairBayDefs: [{ frac: 0.63, side: -1 }],
+    boostFractions: [0.07, 0.34, 0.62, 0.92],
+    rampFractions: [0.48, 0.80],
+    drawbridgeFrac: 0.125,
+    karussellZones: [{ startFrac: 0.25, endFrac: 0.35, side: 1, width: 52 }],
+    shortcutDefs: [
+      {
+        entryFrac: 0.69,
+        exitFrac: 0.83,
+        midX: 880,
+        midY: 1450,
+        halfWidth: 54,
+        label: 'CANYON CUT!',
+      },
+    ],
+    waterFordFracs: [0.57],
+    repairBayDefs: [{ frac: 0.43, side: 1 }],
     pickupDefs: [
-      { frac: 0.04, laneOffset: 38, pool: ['nitro', 'track_missile', 'emp_pulse', 'ripsaw'] },
-      { frac: 0.20, laneOffset: -40 },
-      { frac: 0.33, laneOffset: 44, pool: ['mine', 'caltrops', 'oil_slick', 'repair'] },
-      { frac: 0.45, laneOffset: 0 },
-      { frac: 0.56, laneOffset: -36, pool: ['ripsaw', 'orbit_missiles', 'emp_pulse', 'nitro'] },
-      { frac: 0.68, laneOffset: 40 },
-      { frac: 0.79, laneOffset: -38, pool: ['repair', 'oil_slick', 'caltrops', 'track_missile'] },
-      { frac: 0.90, laneOffset: 36, pool: ['nitro', 'orbit_missiles', 'track_missile'] },
+      { frac: 0.06, laneOffset: 38, pool: ['nitro', 'emp_pulse', 'ripsaw'] },
+      { frac: 0.21, laneOffset: -36 },
+      { frac: 0.33, laneOffset: 40, pool: ['oil_slick', 'caltrops', 'mine'] },
+      { frac: 0.49, laneOffset: 0, pool: ['emp_pulse', 'track_missile', 'orbit_missiles'] },
+      { frac: 0.60, laneOffset: -34, pool: ['emp_pulse', 'nitro', 'repair'] },
+      { frac: 0.75, laneOffset: 36 },
+      { frac: 0.89, laneOffset: -28, pool: ['nitro', 'ripsaw', 'track_missile'] },
     ],
-    debrisDefs: [
-      { frac: 0.26, laneOffset: -94 },
-      { frac: 0.52, laneOffset: 88 },
-      { frac: 0.75, laneOffset: -90 },
-    ],
+    debrisDefs: [],
     propDefs: [
-      { frac: 0.24, laneOffset: 68, kind: 'hydrant' },
-      { frac: 0.35, laneOffset: -64, kind: 'fuel_barrel' },
-      { frac: 0.365, laneOffset: -58, kind: 'fuel_barrel' },
-      { frac: 0.58, laneOffset: 54, kind: 'shortcut_barrier' },
-      { frac: 0.592, laneOffset: 54, kind: 'shortcut_barrier' },
-      { frac: 0.73, laneOffset: 64, kind: 'hydrant' },
-      { frac: 0.86, laneOffset: -68, kind: 'fuel_barrel' },
+      { frac: 0.055, laneOffset: -38, kind: 'fuel_barrel' },
+      { frac: 0.22, laneOffset: 44, kind: 'hydrant' },
+      { frac: 0.36, laneOffset: -34, kind: 'fuel_barrel' },
+      { frac: 0.37, laneOffset: -20, kind: 'fuel_barrel' },
+      { frac: 0.64, laneOffset: 38, kind: 'fuel_barrel' },
+      { frac: 0.86, laneOffset: -38, kind: 'hydrant' },
     ],
+    scenerySeed: 808,
     theme: {
-      ground: '#13232c',
-      groundAccent: '#18303d',
-      shoulder: '#4b4742',
-      asphalt: '#282d36',
-      asphaltLine: '#637185',
-      kerbA: '#00b4d8',
-      kerbB: '#f1faee',
-      barrier: '#90a4b8',
+      ground: '#1a2a33',
+      groundAccent: '#223845',
+      shoulder: '#6e5a47',
+      asphalt: '#2c333f',
+      asphaltLine: '#7a8ca3',
+      kerbA: '#00d4ff',
+      kerbB: '#f8fafc',
+      barrier: '#9fb4c7',
     },
   }),
 
+  // INFERNO FIGURE-8 WITH EXPLOSIVE CENTRAL PLAZA & 4 INTERSECTION JUMP RAMPS!
   crossroads_brawl: buildTrack({
     id: 'crossroads_brawl',
-    name: 'Death Crossroads',
-    subtitle: 'Death Rally figure-8 arena with explosive center intersection',
+    name: 'Inferno Crossroads',
+    subtitle: 'High-speed Figure-8 with explosive Fuel Plaza, 4 jumps & dual banked bowls',
     worldWidth: 3200,
     worldHeight: 2200,
     roadHalfWidth: 132,
-    shoulderWidth: 46,
+    shoulderWidth: 44,
     controlPoints: [
-      { x: 1600, y: 1100, halfWidthL: 152, halfWidthR: 152 }, // Wide brawl center NE
-      { x: 2120, y: 620, halfWidthL: 122, halfWidthR: 130 },
-      { x: 2740, y: 660, halfWidthL: 118, halfWidthR: 132 },
-      { x: 2780, y: 1500, halfWidthL: 118, halfWidthR: 132 },
-      { x: 2160, y: 1660, halfWidthL: 124, halfWidthR: 124 },
-      { x: 1600, y: 1100, halfWidthL: 152, halfWidthR: 152 }, // Wide brawl center NW
-      { x: 1060, y: 620, halfWidthL: 122, halfWidthR: 130 },
-      { x: 460, y: 680, halfWidthL: 118, halfWidthR: 132 },
-      { x: 420, y: 1500, halfWidthL: 118, halfWidthR: 132 },
-      { x: 1040, y: 1660, halfWidthL: 124, halfWidthR: 124 },
+      { x: 1600, y: 1100, halfWidthL: 162, halfWidthR: 162 },
+      { x: 2140, y: 580, halfWidthL: 120, halfWidthR: 132 },
+      { x: 2780, y: 640, halfWidthL: 116, halfWidthR: 132 },
+      { x: 2800, y: 1540, halfWidthL: 116, halfWidthR: 132 },
+      { x: 2160, y: 1680, halfWidthL: 124, halfWidthR: 124 },
+      { x: 1600, y: 1100, halfWidthL: 162, halfWidthR: 162 },
+      { x: 1060, y: 580, halfWidthL: 120, halfWidthR: 132 },
+      { x: 420, y: 640, halfWidthL: 116, halfWidthR: 132 },
+      { x: 400, y: 1540, halfWidthL: 116, halfWidthR: 132 },
+      { x: 1040, y: 1680, halfWidthL: 124, halfWidthR: 124 },
     ],
     checkpointCount: 8,
-    boostFractions: [0.06, 0.31, 0.56, 0.81],
-    rampFractions: [0.19, 0.69],
+    boostFractions: [0.07, 0.31, 0.57, 0.81],
+    rampFractions: [0.19, 0.45, 0.69, 0.95],
     karussellZones: [
-      { startFrac: 0.22, endFrac: 0.32, side: 1, width: 44 },
-      { startFrac: 0.72, endFrac: 0.82, side: -1, width: 44 },
+      { startFrac: 0.21, endFrac: 0.33, side: 1, width: 50 },
+      { startFrac: 0.71, endFrac: 0.83, side: -1, width: 50 },
     ],
-    repairBayDefs: [{ frac: 0.42, side: 1 }],
+    repairBayDefs: [{ frac: 0.39, side: 1 }],
     pickupDefs: [
-      { frac: 0.0, laneOffset: 0, pool: ['orbit_missiles', 'emp_pulse', 'ripsaw', 'repair'] },
-      { frac: 0.11, laneOffset: -42 },
-      { frac: 0.23, laneOffset: 40, pool: ['mine', 'caltrops', 'oil_slick', 'nitro'] },
-      { frac: 0.36, laneOffset: -36 },
-      { frac: 0.45, laneOffset: 38, pool: ['repair', 'orbit_missiles', 'emp_pulse', 'mine'] },
-      { frac: 0.61, laneOffset: -40 },
-      { frac: 0.73, laneOffset: 42, pool: ['track_missile', 'ripsaw', 'nitro', 'caltrops'] },
-      { frac: 0.86, laneOffset: -34 },
-      { frac: 0.94, laneOffset: 36, pool: ['repair', 'oil_slick', 'orbit_missiles', 'nitro'] },
+      { frac: 0.0, laneOffset: 0, pool: ['emp_pulse', 'ripsaw', 'orbit_missiles', 'oil_slick'] },
+      { frac: 0.12, laneOffset: -36 },
+      { frac: 0.24, laneOffset: 36, pool: ['caltrops', 'oil_slick', 'mine', 'nitro'] },
+      { frac: 0.38, laneOffset: -32 },
+      { frac: 0.62, laneOffset: -36 },
+      { frac: 0.74, laneOffset: 36, pool: ['ripsaw', 'track_missile', 'emp_pulse', 'nitro'] },
+      { frac: 0.88, laneOffset: -32, pool: ['repair', 'orbit_missiles', 'caltrops'] },
     ],
-    debrisDefs: [
-      { frac: 0.18, laneOffset: -94 },
-      { frac: 0.41, laneOffset: -90 },
-      { frac: 0.68, laneOffset: -94 },
-      { frac: 0.91, laneOffset: -90 },
-    ],
+    debrisDefs: [],
     propDefs: [
-      { frac: 0.04, laneOffset: 76, kind: 'fuel_barrel' },
-      { frac: 0.29, laneOffset: 70, kind: 'hydrant' },
-      { frac: 0.47, laneOffset: -74, kind: 'fuel_barrel' },
-      { frac: 0.54, laneOffset: -76, kind: 'fuel_barrel' },
-      { frac: 0.79, laneOffset: -70, kind: 'hydrant' },
+      { frac: 0.04, laneOffset: 54, kind: 'fuel_barrel' },
+      { frac: 0.048, laneOffset: 66, kind: 'fuel_barrel' },
+      { frac: 0.28, laneOffset: 44, kind: 'hydrant' },
+      { frac: 0.48, laneOffset: -54, kind: 'fuel_barrel' },
+      { frac: 0.54, laneOffset: -54, kind: 'fuel_barrel' },
+      { frac: 0.78, laneOffset: -44, kind: 'hydrant' },
     ],
+    scenerySeed: 666,
     theme: {
-      ground: '#261e19',
-      groundAccent: '#332720',
-      shoulder: '#594534',
-      asphalt: '#2b2829',
-      asphaltLine: '#6b635f',
+      ground: '#2d1f18',
+      groundAccent: '#3d2a20',
+      shoulder: '#6e5038',
+      asphalt: '#2c2728',
+      asphaltLine: '#7d7069',
       kerbA: '#ffb703',
-      kerbB: '#1d1d1f',
-      barrier: '#9c8c7e',
+      kerbB: '#18181b',
+      barrier: '#a89686',
     },
   }),
 
   thunderdome_arena: buildTrack({
     id: 'thunderdome_arena',
     name: 'Thunderdome Arena',
-    subtitle: 'Open rooftop combat arena built for Sumo, Bomb Tag, Crown & Boss Raids',
+    subtitle: 'Rooftop battle stadium built for Sumo, Bomb Tag, Crown Heist & Boss Raids',
     worldWidth: 2200,
     worldHeight: 2200,
     roadHalfWidth: 160,
@@ -1210,15 +1427,16 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
       { frac: 0.625, laneOffset: -140, kind: 'fuel_barrel' },
       { frac: 0.875, laneOffset: -140, kind: 'hydrant' },
     ],
+    scenerySeed: 999,
     theme: {
-      ground: '#12151f',
-      groundAccent: '#1b2030',
-      shoulder: '#333a4f',
-      asphalt: '#242938',
-      asphaltLine: '#52607a',
+      ground: '#121624',
+      groundAccent: '#1c2338',
+      shoulder: '#3a4259',
+      asphalt: '#252b3d',
+      asphaltLine: '#5c6c8a',
       kerbA: '#ff3b30',
       kerbB: '#ffd60a',
-      barrier: '#7c8ba3',
+      barrier: '#8898b3',
     },
   }),
 };
@@ -1231,7 +1449,6 @@ export function getSpawnTransform(
   totalSlots = 6
 ): { x: number; y: number; angle: number; splineDist: number } {
   if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
-    // Ring of cars facing inward toward center of Thunderdome!
     const count = Math.max(2, totalSlots);
     const theta = (slotIndex / count) * Math.PI * 2 - Math.PI * 0.5;
     const spawnR = track.arenaBaseRadius * 0.62;
@@ -1240,7 +1457,7 @@ export function getSpawnTransform(
     return {
       x,
       y,
-      angle: theta + Math.PI, // face inward!
+      angle: theta + Math.PI,
       splineDist: ((slotIndex / count) * track.totalLength) % track.totalLength,
     };
   }

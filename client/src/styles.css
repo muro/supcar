@@ -687,6 +687,29 @@ li {
   display: none;
 }
 
+.world-event-banner {
+  position: absolute;
+  top: max(4.3rem, calc(env(safe-area-inset-top, 0px) + 4rem));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.42rem 0.95rem;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.88);
+  border: 2px solid #ffd60a;
+  color: #ffd60a;
+  font-size: 0.86rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.55);
+  z-index: 4;
+}
+
+.world-event-banner[hidden] {
+  display: none;
+}
+
 .hud-bottom-meters {
   position: absolute;
   left: 50%;

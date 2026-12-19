@@ -259,10 +259,11 @@ export class GameRenderer {
     localPlayerId: string | null,
     cam: CameraState,
     dt: number,
-    nowSec: number
+    nowSec: number,
+    previewTrackId?: TrackId
   ): void {
     const ctx = this.ctx;
-    const trackId: TrackId = state?.config.trackId ?? 'amiga_circuit';
+    const trackId: TrackId = state?.config.trackId ?? previewTrackId ?? 'amiga_circuit';
     const track = TRACKS[trackId];
 
     ctx.fillStyle = track.theme.ground;
@@ -273,9 +274,32 @@ export class GameRenderer {
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    // 1. Pre-rendered variable-width track canvas
+    // 1. Pre-rendered variable-width track canvas (with scenery, river, shortcuts, Karussell!)
     const trackCanvas = this.getTrackCanvas(track);
     ctx.drawImage(trackCanvas, 0, 0);
+
+    // 1a. Animated Shallow Water Fords across the track!
+    for (const ford of track.waterFords) {
+      ctx.save();
+      ctx.translate(ford.x, ford.y);
+      ctx.rotate(ford.angle);
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.42)';
+      ctx.fillRect(-ford.length * 0.5, -ford.width * 0.5, ford.length, ford.width);
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+      ctx.lineWidth = 3;
+      const shift = (nowSec * 42) % 36;
+      for (let fy = -ford.width * 0.44; fy < ford.width * 0.44; fy += 34) {
+        ctx.beginPath();
+        ctx.moveTo(-ford.length * 0.4, fy + shift * 0.35);
+        ctx.lineTo(ford.length * 0.4, fy + shift * 0.35 - 12);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
+      ctx.font = '900 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('WATER FORD', 0, 4);
+      ctx.restore();
+    }
 
     // 1b. Voltage Ring Sumo live shrinking electric perimeter
     if (state && state.config.mode === 'sumo' && track.isArena && track.arenaCenter) {
@@ -546,7 +570,10 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // 13. Screen-space Weather Rainstorm streaks (<0.2ms single batch!) + Overdrive edge glow
+    // 13. Screen-space Speed Lines during Boost / Slingshot + Weather Rain + Overdrive vignette
+    if (localCar && localCar.alive && (localCar.boosting || localCar.slingshotTimer > 0)) {
+      this.drawSpeedLines(ctx, nowSec, localCar.slingshotTimer > 0 ? '#ffd60a' : '#00f5d4');
+    }
     if (state?.weather === 'rain') {
       this.drawRainOverlay(ctx, nowSec);
     }
@@ -595,7 +622,7 @@ export class GameRenderer {
     off.height = track.worldHeight;
     const c = off.getContext('2d')!;
 
-    // Ground base + retro grid
+    // Ground base + subtle terrain contour texture
     c.fillStyle = track.theme.ground;
     c.fillRect(0, 0, track.worldWidth, track.worldHeight);
     c.strokeStyle = track.theme.groundAccent;
@@ -611,6 +638,97 @@ export class GameRenderer {
       c.moveTo(0, y);
       c.lineTo(track.worldWidth, y);
       c.stroke();
+    }
+
+    // Full turquoise Canyon Gorge River running across Drawbridge Gorge!
+    if (typeof track.riverX === 'number') {
+      const rx = track.riverX;
+      c.fillStyle = '#075985';
+      c.fillRect(rx - 102, 0, 204, track.worldHeight);
+      c.fillStyle = '#0284c7';
+      c.fillRect(rx - 74, 0, 148, track.worldHeight);
+      c.strokeStyle = 'rgba(186, 230, 253, 0.32)';
+      c.lineWidth = 4;
+      for (let ry = 20; ry < track.worldHeight; ry += 70) {
+        c.beginPath();
+        c.moveTo(rx - 44, ry);
+        c.quadraticCurveTo(rx, ry + 18, rx + 44, ry);
+        c.stroke();
+      }
+      // Steep rocky riverbanks
+      c.fillStyle = '#475569';
+      c.fillRect(rx - 114, 0, 14, track.worldHeight);
+      c.fillRect(rx + 100, 0, 14, track.worldHeight);
+    }
+
+    // Baked World Scenery: Grandstands, Pit Buildings, Pine Trees & Rocks!
+    for (const sc of track.scenery) {
+      c.save();
+      c.translate(sc.x, sc.y);
+      c.rotate(sc.angle);
+      if (sc.kind === 'grandstand') {
+        c.fillStyle = 'rgba(0,0,0,0.4)';
+        c.fillRect(-sc.w * 0.5 + 6, -sc.h * 0.5 + 6, sc.w, sc.h);
+        c.fillStyle = '#1e293b';
+        c.strokeStyle = '#94a3b8';
+        c.lineWidth = 3;
+        c.fillRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
+        c.strokeRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
+        // Tiered rows + colorful crowd dots!
+        const crowdColors = ['#ff3b30', '#ffd60a', '#00d4ff', '#32d74b', '#f8fafc', '#ff9f0a'];
+        for (let row = 0; row < 3; row++) {
+          const ry = -sc.h * 0.34 + row * 16;
+          c.fillStyle = '#334155';
+          c.fillRect(-sc.w * 0.46, ry - 4, sc.w * 0.92, 10);
+          for (let px = -sc.w * 0.42; px < sc.w * 0.44; px += 12) {
+            c.fillStyle = crowdColors[Math.abs(Math.round(px + row * 7)) % crowdColors.length];
+            c.beginPath();
+            c.arc(px, ry + 1, 3.2, 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+      } else if (sc.kind === 'building') {
+        c.fillStyle = 'rgba(0,0,0,0.42)';
+        c.fillRect(-sc.w * 0.5 + 6, -sc.h * 0.5 + 6, sc.w, sc.h);
+        c.fillStyle = '#334155';
+        c.strokeStyle = '#cbd5e1';
+        c.lineWidth = 2.5;
+        c.fillRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
+        c.strokeRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
+        c.fillStyle = '#ff3b30';
+        c.fillRect(-sc.w * 0.48, -sc.h * 0.48, sc.w * 0.96, 8);
+      } else if (sc.kind === 'tree') {
+        c.fillStyle = 'rgba(0,0,0,0.34)';
+        c.beginPath();
+        c.arc(5, 6, sc.w * 0.85, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#14532d';
+        c.beginPath();
+        c.arc(0, 0, sc.w * 0.85, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#22c55e';
+        c.beginPath();
+        c.arc(-3, -3, sc.w * 0.55, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#86efac';
+        c.beginPath();
+        c.arc(-5, -5, sc.w * 0.24, 0, Math.PI * 2);
+        c.fill();
+      } else if (sc.kind === 'rock') {
+        c.fillStyle = 'rgba(0,0,0,0.34)';
+        c.beginPath();
+        c.arc(4, 5, sc.w * 0.72, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#475569';
+        c.beginPath();
+        c.arc(0, 0, sc.w * 0.72, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = '#94a3b8';
+        c.beginPath();
+        c.arc(-4, -4, sc.w * 0.35, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
     }
 
     if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
@@ -705,6 +823,34 @@ export class GameRenderer {
       track.theme.shoulder
     );
 
+    // 2b. Real Branching Dirt Shortcut Lanes cutting inside hairpins!
+    for (const sc of track.shortcuts) {
+      c.save();
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      c.beginPath();
+      c.moveTo(sc.points[0].x, sc.points[0].y);
+      for (let i = 1; i < sc.points.length; i++) c.lineTo(sc.points[i].x, sc.points[i].y);
+      c.strokeStyle = '#f59e0b';
+      c.lineWidth = sc.halfWidth * 2 + 10;
+      c.stroke();
+      c.strokeStyle = '#785a3a';
+      c.lineWidth = sc.halfWidth * 2;
+      c.stroke();
+      c.strokeStyle = '#ffd60a';
+      c.lineWidth = 4;
+      c.setLineDash([18, 18]);
+      c.stroke();
+      c.setLineDash([]);
+      // Paint glowing shortcut callout text at midpoint!
+      const mid = sc.points[1] ?? sc.points[0];
+      c.fillStyle = '#ffd60a';
+      c.font = '900 15px system-ui, sans-serif';
+      c.textAlign = 'center';
+      c.fillText(sc.label, mid.x, mid.y - 36);
+      c.restore();
+    }
+
     // 3. Recessed Pit-Bay Field-Repair Alcoves!
     for (const bay of track.repairBays) {
       c.save();
@@ -770,14 +916,14 @@ export class GameRenderer {
         }
       }
 
-      // Karussell banked concrete inner bowl!
+      // High-contrast Banked Karussell Concrete Inner Bowl (glowing blue/white concrete tiles!)
       if (s0.bankSide !== 0) {
         const sign = s0.bankSide;
         const outerEdge = sign > 0 ? s0.halfWidthR : s0.halfWidthL;
         const innerEdge = outerEdge - s0.bankWidth;
         const outerEdge1 = sign > 0 ? s1.halfWidthR : s1.halfWidthL;
         const innerEdge1 = outerEdge1 - s1.bankWidth;
-        c.fillStyle = i % 2 === 0 ? '#525b68' : '#4a5360';
+        c.fillStyle = i % 2 === 0 ? '#64748b' : '#475569';
         c.beginPath();
         c.moveTo(s0.x + s0.nx * sign * innerEdge, s0.y + s0.ny * sign * innerEdge);
         c.lineTo(s0.x + s0.nx * sign * outerEdge, s0.y + s0.ny * sign * outerEdge);
@@ -785,6 +931,13 @@ export class GameRenderer {
         c.lineTo(s1.x + s1.nx * sign * innerEdge1, s1.y + s1.ny * sign * innerEdge1);
         c.closePath();
         c.fill();
+        // Bright cyan speed-groove edge stripe!
+        c.strokeStyle = '#00f5d4';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(s0.x + s0.nx * sign * innerEdge, s0.y + s0.ny * sign * innerEdge);
+        c.lineTo(s1.x + s1.nx * sign * innerEdge1, s1.y + s1.ny * sign * innerEdge1);
+        c.stroke();
       }
     }
 
@@ -1626,24 +1779,24 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // Ben-Hur Gladiator Spinning Wheel-Hub Scythes!
+    // Ben-Hur Gladiator BIG Gleaming Spinning Wheel-Hub Scythes!
     if (isChariot) {
       for (const side of [-1, 1]) {
         ctx.save();
-        ctx.translate(-2, side * (carWid * 0.5 + 8));
+        ctx.translate(-2, side * (carWid * 0.5 + 11));
         ctx.rotate(car.scytheSpin * side);
-        ctx.strokeStyle = '#e2e8f0';
+        ctx.strokeStyle = '#f8fafc';
         ctx.fillStyle = '#ffd60a';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        for (let b = 0; b < 3; b++) {
-          const a = (b * Math.PI * 2) / 3;
+        for (let b = 0; b < 4; b++) {
+          const a = (b * Math.PI) / 2;
           ctx.moveTo(0, 0);
-          ctx.lineTo(Math.cos(a) * 11, Math.sin(a) * 11);
+          ctx.lineTo(Math.cos(a) * 16, Math.sin(a) * 16);
         }
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+        ctx.arc(0, 0, 5, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
@@ -1653,38 +1806,48 @@ export class GameRenderer {
     if (isBike) {
       // Front & rear inline tires
       ctx.fillStyle = '#0c0f14';
-      ctx.fillRect(-carLen / 2 - 2, -3.5, 11, 7);
-      ctx.fillRect(carLen / 2 - 9, -3.5, 11, 7);
+      ctx.fillRect(-carLen / 2 - 3, -4, 12, 8);
+      ctx.fillRect(carLen / 2 - 9, -4, 12, 8);
       // Sleek bike fairing
       ctx.fillStyle = car.color;
       ctx.strokeStyle = isLocal ? '#ffffff' : '#111827';
-      ctx.lineWidth = isLocal ? 2.2 : 1.6;
+      ctx.lineWidth = isLocal ? 2.4 : 1.8;
       ctx.beginPath();
       ctx.roundRect(-carLen / 2 + 2, -carWid / 2, carLen - 4, carWid, 6);
       ctx.fill();
       ctx.stroke();
-      // Handlebars
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.lineWidth = 2.5;
+      // Wide chopper handlebars
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(8, -10);
-      ctx.lineTo(8, 10);
+      ctx.moveTo(8, -12);
+      ctx.lineTo(8, 12);
+      ctx.stroke();
+      // Gleaming side machete / spiked bat held ready!
+      ctx.strokeStyle = '#ffd60a';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(0, 6);
+      ctx.lineTo(-10, 18);
       ctx.stroke();
       // Rider helmet
       ctx.fillStyle = '#f8fafc';
       ctx.beginPath();
-      ctx.arc(-2, 0, 5.5, 0, Math.PI * 2);
+      ctx.arc(-2, 0, 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#0f172a';
-      ctx.fillRect(0, -3.5, 4, 7);
+      ctx.fillRect(0, -3.5, 4.5, 7);
 
-      // Animated side bat/machete cleave slash arc!
+      // HUGE animated side bat/machete cleave slash arc!
       if (car.meleeSwingTimer > 0) {
         const side = car.meleeSwingSide;
-        ctx.strokeStyle = '#ffd60a';
-        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 7;
         ctx.beginPath();
-        ctx.arc(0, side * 6, 30, side > 0 ? 0.15 : -Math.PI + 0.15, side > 0 ? Math.PI - 0.15 : -0.15);
+        ctx.arc(0, side * 6, 38, side > 0 ? 0.1 : -Math.PI + 0.1, side > 0 ? Math.PI - 0.1 : -0.1);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffd60a';
+        ctx.lineWidth = 3.5;
         ctx.stroke();
       }
     } else {
@@ -1978,6 +2141,25 @@ export class GameRenderer {
     ctx.translate(tx, ty);
     ctx.rotate(Math.PI / 4);
     ctx.strokeRect(-rad * 0.7, -rad * 0.7, rad * 1.4, rad * 1.4);
+    ctx.restore();
+  }
+
+  private drawSpeedLines(ctx: CanvasRenderingContext2D, nowSec: number, color: string): void {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.24;
+    ctx.lineWidth = 2;
+    const cx = this.width * 0.5;
+    const cy = this.height * 0.5;
+    const outer = Math.hypot(cx, cy);
+    const inner = outer * 0.62;
+    ctx.beginPath();
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2 + Math.sin(nowSec * 14 + i) * 0.05;
+      ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+      ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
+    }
+    ctx.stroke();
     ctx.restore();
   }
 

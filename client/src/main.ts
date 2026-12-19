@@ -111,6 +111,7 @@ function bootstrap(): void {
   const classTagline = byId<HTMLElement>('class-tagline');
   const homeModePicker = byId<HTMLElement>('home-mode-picker');
   const homeModeTagline = byId<HTMLElement>('home-mode-tagline');
+  const homeTrackPicker = byId<HTMLElement>('home-track-picker');
   const colorPicker = byId<HTMLElement>('color-picker');
   const homeError = byId<HTMLElement>('home-error');
   const serverActions = byId<HTMLElement>('server-actions');
@@ -151,6 +152,7 @@ function bootstrap(): void {
   const bossHudFill = byId<HTMLElement>('boss-hud-fill');
   const killFeedEl = byId<HTMLUListElement>('kill-feed');
   const countdownBanner = byId<HTMLElement>('countdown-banner');
+  const worldEventBanner = byId<HTMLElement>('world-event-banner');
   const hudHpLabel = byId<HTMLElement>('hud-hp-label');
   const hudHpFill = byId<HTMLElement>('hud-hp-fill');
   const hudNitroFill = byId<HTMLElement>('hud-nitro-fill');
@@ -245,6 +247,18 @@ function bootstrap(): void {
   const savedClass = localStorage.getItem('supcar_class') as CarClassId | null;
   let selectedClass: CarClassId = savedClass && CAR_CLASSES[savedClass] ? savedClass : 'balanced';
   let selectedMode: GameModeId = 'race';
+  let selectedTrack: TrackId = 'amiga_circuit';
+  let worldBannerTimer: ReturnType<typeof setTimeout> | null = null;
+  const showWorldBanner = (text: string, color = '#ffd60a') => {
+    worldEventBanner.textContent = text;
+    worldEventBanner.style.borderColor = color;
+    worldEventBanner.style.color = color;
+    worldEventBanner.hidden = false;
+    if (worldBannerTimer) clearTimeout(worldBannerTimer);
+    worldBannerTimer = setTimeout(() => {
+      worldEventBanner.hidden = true;
+    }, 2200);
+  };
   nameInput.value = localStorage.getItem('supcar_name') || `RACER${Math.floor(10 + Math.random() * 89)}`;
   let forceShowTouch = false;
   let lanInfo: LanInfo | null = null;
@@ -326,6 +340,19 @@ function bootstrap(): void {
     sound.playHorn(garage.equipped.horn);
   });
 
+  const syncTrackPickerUI = () => {
+    for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
+      btn.classList.toggle('is-active', btn.dataset.homeTrack === selectedTrack);
+    }
+  };
+  for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
+    btn.addEventListener('click', () => {
+      selectedTrack = btn.dataset.homeTrack as TrackId;
+      syncTrackPickerUI();
+    });
+  }
+  syncTrackPickerUI();
+
   const syncModeUI = () => {
     const meta = GAME_MODES[selectedMode];
     homeModeTagline.textContent = `${meta.label} · ${meta.tagline}`;
@@ -336,7 +363,9 @@ function bootstrap(): void {
   for (const btn of homeModePicker.querySelectorAll<HTMLButtonElement>('[data-home-mode]')) {
     btn.addEventListener('click', () => {
       selectedMode = btn.dataset.homeMode as GameModeId;
+      selectedTrack = GAME_MODES[selectedMode].defaultTrack;
       syncModeUI();
+      syncTrackPickerUI();
     });
   }
   syncModeUI();
@@ -790,6 +819,21 @@ function bootstrap(): void {
       ) {
         continue;
       }
+      if (ev.type === 'train_horn') {
+        showWorldBanner('TRAIN CROSSING! USE JUMP RAMP!', '#ff3b30');
+      } else if (ev.type === 'drawbridge_alarm') {
+        showWorldBanner('DRAWBRIDGE OPENING! TAKE STUNT BYPASS!', '#ff9f0a');
+      } else if (ev.type === 'supply_drop') {
+        showWorldBanner('GOLD SUPPLY DROP INCOMING!', '#ffd60a');
+      } else if (ev.type === 'overdrive') {
+        showWorldBanner('OVERDRIVE! 2X BOUNTY & PICKUPS!', '#ff3b30');
+      } else if (ev.type === 'sudden_death') {
+        showWorldBanner('1-HP SUDDEN DEATH OVERTIME!', '#ff3b30');
+      } else if (ev.type === 'barrier_break') {
+        showWorldBanner('SHORTCUT BLASTED OPEN!', '#32d74b');
+      } else if (ev.type === 'boss_plate_break') {
+        showWorldBanner('WAR RIG ARMOR SHATTERED!', '#ff9f0a');
+      }
       sound.playEvent(ev.type, distRatio, ev.label, ev.value);
     }
 
@@ -921,7 +965,7 @@ function bootstrap(): void {
   byId('btn-create-lobby').addEventListener('click', () => {
     sound.unlock();
     showError('');
-    const defaultTrack = GAME_MODES[selectedMode].defaultTrack;
+    const chosenTrack = selectedTrack;
     if (net.serverAvailable) {
       net.send({
         type: 'create_room',
@@ -930,7 +974,7 @@ function bootstrap(): void {
         carClass: selectedClass,
         cosmetics: garage.equipped,
         mode: selectedMode,
-        trackId: defaultTrack,
+        trackId: chosenTrack,
         weather: 'dynamic',
         botCount: 4,
         laps: DEFAULT_LAPS,
@@ -943,7 +987,7 @@ function bootstrap(): void {
         carClass: selectedClass,
         cosmetics: garage.equipped,
         config: {
-          trackId: defaultTrack,
+          trackId: chosenTrack,
           mode: selectedMode,
           weather: 'dynamic',
           botCount: 4,
@@ -955,12 +999,12 @@ function bootstrap(): void {
     }
   });
 
-  // Instant Solo / Quick Play: jumps right into 3-2-1 countdown vs bots in the chosen mode!
+  // Instant Solo / Quick Play: jumps right into 3-2-1 countdown vs bots in the chosen mode & track!
   byId('btn-quick-play').addEventListener('click', () => {
     sound.unlock();
     showError('');
-    const defaultTrack = GAME_MODES[selectedMode].defaultTrack;
-    if (net.serverAvailable && selectedMode === 'race') {
+    const chosenTrack = selectedTrack;
+    if (net.serverAvailable && selectedMode === 'race' && chosenTrack === 'amiga_circuit') {
       net.send({
         type: 'join_quick',
         name: getDriverName(),
@@ -975,7 +1019,7 @@ function bootstrap(): void {
         carClass: selectedClass,
         cosmetics: garage.equipped,
         config: {
-          trackId: defaultTrack,
+          trackId: chosenTrack,
           mode: selectedMode,
           weather: 'dynamic',
           botCount: 5,
@@ -1369,15 +1413,16 @@ function bootstrap(): void {
         Boolean(focusCar?.boosting),
         renderState.phase === 'racing' && Boolean(focusCar?.alive)
       );
+      renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001);
     } else {
-      // Animated overhead sweep on home menu background
-      const t = nowMs * 0.00025;
-      camera.x = 1600 + Math.cos(t) * 320;
-      camera.y = 1100 + Math.sin(t * 1.3) * 200;
-      camera.zoom = Math.min(renderer.width, renderer.height) / 1450;
+      // Animated overhead sweep over whichever Track the player picked on the Home menu!
+      const previewTrack = TRACKS[selectedTrack];
+      const t = nowMs * 0.00028;
+      camera.x = previewTrack.worldWidth * 0.5 + Math.cos(t) * 340;
+      camera.y = previewTrack.worldHeight * 0.5 + Math.sin(t * 1.3) * 220;
+      camera.zoom = Math.min(renderer.width, renderer.height) / (previewTrack.isArena ? 1200 : 1550);
+      renderer.render(null, null, camera, dt, nowMs * 0.001, selectedTrack);
     }
-
-    renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001);
     requestAnimationFrame(tickFrame);
   };
 

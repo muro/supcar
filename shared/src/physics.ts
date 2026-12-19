@@ -1219,6 +1219,13 @@ function triggerEmpPulse(state: GameState, ctx: SimContext, car: CarState): void
       pushEvent(state, ctx, 'water_shock', z.x, z.y, { actorId: car.id, label: 'ELECTRIFIED!' });
     }
   }
+  const empTrack = TRACKS[state.config.trackId];
+  for (const ford of empTrack.waterFords) {
+    if (Math.hypot(ford.x - car.x, ford.y - car.y) <= EMP_RADIUS + 95) {
+      spawnSurfaceZone(state, ctx, 'electrified_water', ford.x, ford.y, 92, ELECTRIFIED_TTL, car.id);
+      pushEvent(state, ctx, 'water_shock', ford.x, ford.y, { actorId: car.id, label: 'RIVER ELECTRIFIED!' });
+    }
+  }
 }
 
 function damageProp(
@@ -1427,7 +1434,7 @@ export function stepSingleCarMovement(
     }
   }
 
-  // Check active ground surface zones (oil, water, electrified water)
+  // Check active ground surface zones (oil, water, electrified water) + shallow river fords!
   let onOil = false;
   let onWater = false;
   if (car.z <= 12) {
@@ -1436,6 +1443,19 @@ export function stepSingleCarMovement(
       if (d <= z.radius + spec.radius * 0.5) {
         if (z.kind === 'oil') onOil = true;
         if (z.kind === 'water' || z.kind === 'electrified_water') onWater = true;
+      }
+    }
+    for (const ford of track.waterFords) {
+      const dx = car.x - ford.x;
+      const dy = car.y - ford.y;
+      const cos = Math.cos(-ford.angle);
+      const sin = Math.sin(-ford.angle);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      if (Math.abs(lx) <= ford.length * 0.52 && Math.abs(ly) <= ford.width * 0.52) {
+        onWater = true;
+        car.burnTimer = 0;
+        break;
       }
     }
   }

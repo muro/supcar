@@ -276,6 +276,7 @@ describe('SUPCAR shared simulation', () => {
 
   it('destroys a standard car in ~5s of sustained gunfire, slows damaged cars, and repairs in ~5s when stopped', () => {
     const { state, ctx, p1, p2 } = makeRaceState();
+    state.pickups = [];
     p1.x = 1200;
     p1.y = 420;
     p1.angle = 0;
