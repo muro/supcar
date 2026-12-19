@@ -1,0 +1,622 @@
+import {
+  BOT_NAMES,
+  CAR_PALETTE,
+  CarClassId,
+  CarState,
+  clamp,
+  ClientMessage,
+  computeBotInput,
+  createCarState,
+  createInitialGameState,
+  createSimContext,
+  DT,
+  GameEvent,
+  GameState,
+  MAX_PLAYERS,
+  PlayerInput,
+  resetCarsForMatch,
+  returnStateToLobby,
+  RoomConfig,
+  ServerMessage,
+  SimContext,
+  SPAWN_SHIELD_TIME,
+  stepSimulation,
+  TICK_RATE,
+  TRACKS,
+} from '@supcar/shared';
+
+const P2P_BOT_CLASSES: CarClassId[] = ['balanced', 'heavy', 'light', 'balanced', 'heavy'];
+
+export interface CompactSignalPayload {
+  t: 'o' | 'a';
+  u: string; // ice-ufrag
+  p: string; // ice-pwd
+  f: string; // base64url of 32-byte sha-256 fingerprint
+  c: string[]; // "host:port" host ICE candidates
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64: string): Uint8Array {
+  const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function hexFingerprintToB64(colonHex: string): string {
+  const parts = colonHex.trim().split(':');
+  const bytes = new Uint8Array(parts.length);
+  for (let i = 0; i < parts.length; i++) {
+    bytes[i] = parseInt(parts[i], 16) & 0xff;
+  }
+  return bytesToBase64Url(bytes);
+}
+
+function b64ToHexFingerprint(b64: string): string {
+  const bytes = base64UrlToBytes(b64);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+    .join(':');
+}
+
+/**
+ * Compresses a WebRTC DataChannel SDP into a compact (~170-260 char) QR-friendly string
+ * containing only local Wi-Fi host candidates (zero online STUN/TURN server needed).
+ */
+export function packSdpSignal(type: 'offer' | 'answer', sdp: string): string {
+  const uMatch = /a=ice-ufrag:([^\r\n]+)/.exec(sdp);
+  const pMatch = /a=ice-pwd:([^\r\n]+)/.exec(sdp);
+  const fMatch = /a=fingerprint:sha-256\s+([^\r\n]+)/i.exec(sdp);
+
+  if (!uMatch || !pMatch || !fMatch) {
+    throw new Error('SDP is missing ICE or DTLS fingerprint parameters.');
+  }
+
+  const candidates: string[] = [];
+  const candRegex = /a=candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+host/gi;
+  let m: RegExpExecArray | null;
+  while ((m = candRegex.exec(sdp)) !== null) {
+    const host = m[1];
+    const port = m[2];
+    // Skip IPv6 link-local when IPv4 / mDNS host exists; keep up to 3 clean LAN candidates
+    if (host.includes(':') && candidates.length >= 2) continue;
+    const entry = `${host}:${port}`;
+    if (!candidates.includes(entry)) candidates.push(entry);
+    if (candidates.length >= 3) break;
+  }
+
+  const payload: CompactSignalPayload = {
+    t: type === 'offer' ? 'o' : 'a',
+    u: uMatch[1].trim(),
+    p: pMatch[1].trim(),
+    f: hexFingerprintToB64(fMatch[1]),
+    c: candidates,
+  };
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+  return `SC1.${bytesToBase64Url(jsonBytes)}`;
+}
+
+export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
+  const trimmed = code.trim();
+  const body = trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
+  const jsonText = new TextDecoder().decode(base64UrlToBytes(body));
+  const payload = JSON.parse(jsonText) as CompactSignalPayload;
+
+  if ((payload.t !== 'o' && payload.t !== 'a') || !payload.u || !payload.p || !payload.f) {
+    throw new Error('Invalid SUPCAR Wi-Fi join code.');
+  }
+
+  const fp = b64ToHexFingerprint(payload.f);
+  const setup = payload.t === 'o' ? 'actpass' : 'active';
+  const candLines = (payload.c ?? []).map((entry, idx) => {
+    const lastColon = entry.lastIndexOf(':');
+    const host = entry.slice(0, lastColon);
+    const port = entry.slice(lastColon + 1);
+    return `a=candidate:${idx + 1} 1 udp ${2122260223 - idx} ${host} ${port} typ host`;
+  });
+
+  const lines = [
+    'v=0',
+    'o=- 1000 2 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    'a=group:BUNDLE 0',
+    'a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+    'c=IN IP4 0.0.0.0',
+    `a=ice-ufrag:${payload.u}`,
+    `a=ice-pwd:${payload.p}`,
+    'a=ice-options:trickle',
+    `a=fingerprint:sha-256 ${fp}`,
+    `a=setup:${setup}`,
+    'a=mid:0',
+    'a=sctp-port:5000',
+    'a=max-message-size:262144',
+    ...candLines,
+    '',
+  ];
+
+  return {
+    type: payload.t === 'o' ? 'offer' : 'answer',
+    sdp: lines.join('\r\n'),
+  };
+}
+
+async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1800): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      pc.removeEventListener('icegatheringstatechange', onState);
+      resolve();
+    }, timeoutMs);
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') {
+        clearTimeout(timer);
+        pc.removeEventListener('icegatheringstatechange', onState);
+        resolve();
+      }
+    };
+    pc.addEventListener('icegatheringstatechange', onState);
+  });
+}
+
+interface HostPeerSlot {
+  peerId: string;
+  pc: RTCPeerConnection;
+  dc: RTCDataChannel | null;
+  connected: boolean;
+}
+
+/**
+ * Authoritative 60Hz game engine that runs directly inside a phone browser!
+ * Powers both offline solo play AND phone-to-phone local Wi-Fi multiplayer
+ * over serverless WebRTC DataChannels (zero desktop, zero online server).
+ */
+export class PhoneHostEngine {
+  readonly hostPlayerId = 'phone_host';
+  readonly state: GameState;
+  private readonly ctx: SimContext;
+  private readonly inputs = new Map<string, PlayerInput>();
+  private readonly peers = new Map<string, HostPeerSlot>();
+  private pendingPeer: HostPeerSlot | null = null;
+  private tickHandle: ReturnType<typeof setInterval> | null = null;
+  private botCounter = 0;
+  private peerCounter = 0;
+  private snapshotCounter = 0;
+  private onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
+  private onPeerCountChange?: (count: number) => void;
+
+  constructor(opts: {
+    hostName: string;
+    hostColor: string;
+    hostClass?: CarClassId;
+    config: RoomConfig;
+    onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
+    onPeerCountChange?: (count: number) => void;
+  }) {
+    this.ctx = createSimContext(Date.now() >>> 0);
+    this.state = createInitialGameState('WIFI', this.hostPlayerId, opts.config, this.ctx);
+    this.onLocalUpdate = opts.onLocalUpdate;
+    this.onPeerCountChange = opts.onPeerCountChange;
+
+    const track = TRACKS[opts.config.trackId];
+    this.state.cars.push(
+      createCarState({
+        id: this.hostPlayerId,
+        name: opts.hostName.trim().slice(0, 14).toUpperCase() || 'HOST',
+        color: opts.hostColor,
+        carClass: opts.hostClass ?? 'balanced',
+        isBot: false,
+        slotIndex: 0,
+        track,
+      })
+    );
+    this.syncBots();
+  }
+
+  get connectedPeerCount(): number {
+    let n = 0;
+    for (const p of this.peers.values()) {
+      if (p.connected) n += 1;
+    }
+    return n;
+  }
+
+  startLoop(): void {
+    if (this.tickHandle) return;
+    this.tickHandle = setInterval(() => this.tick(), Math.round(1000 / TICK_RATE));
+  }
+
+  stop(): void {
+    if (this.tickHandle) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = null;
+    }
+    if (this.pendingPeer) {
+      this.pendingPeer.pc.close();
+      this.pendingPeer = null;
+    }
+    for (const slot of this.peers.values()) {
+      slot.dc?.close();
+      slot.pc.close();
+    }
+    this.peers.clear();
+  }
+
+  setHostInput(input: PlayerInput): void {
+    this.inputs.set(this.hostPlayerId, input);
+  }
+
+  updateConfig(partial: Partial<RoomConfig>): void {
+    if (this.state.phase !== 'lobby' && this.state.phase !== 'finished') return;
+    if (partial.trackId && TRACKS[partial.trackId]) {
+      this.state.config.trackId = partial.trackId;
+    }
+    if (typeof partial.botCount === 'number') {
+      this.state.config.botCount = clamp(Math.round(partial.botCount), 0, MAX_PLAYERS - 1);
+    }
+    if (typeof partial.laps === 'number') {
+      this.state.config.laps = clamp(Math.round(partial.laps), 1, 10);
+    }
+    this.syncBots();
+    this.broadcastSnapshot();
+  }
+
+  startMatch(): void {
+    this.syncBots();
+    resetCarsForMatch(this.state, this.ctx);
+    this.startLoop();
+    this.broadcastSnapshot();
+  }
+
+  returnToLobby(): void {
+    this.syncBots();
+    returnStateToLobby(this.state, this.ctx);
+    this.broadcastSnapshot();
+  }
+
+  toggleReady(playerId: string): void {
+    if (this.state.phase !== 'lobby') return;
+    const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
+    if (!car) return;
+    car.ready = !car.ready;
+    this.broadcastSnapshot();
+  }
+
+  updatePlayer(
+    playerId: string,
+    partial: { name?: string; color?: string; carClass?: CarClassId }
+  ): void {
+    if (this.state.phase !== 'lobby') return;
+    const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
+    if (!car) return;
+    if (partial.name) {
+      const clean = partial.name.trim().slice(0, 14).toUpperCase();
+      if (clean) car.name = clean;
+    }
+    if (partial.color && /^#[0-9a-f]{6}$/i.test(partial.color)) {
+      car.color = partial.color;
+    }
+    if (partial.carClass && (partial.carClass === 'light' || partial.carClass === 'balanced' || partial.carClass === 'heavy')) {
+      car.carClass = partial.carClass;
+      const maxHpMap: Record<CarClassId, number> = { light: 85, balanced: 100, heavy: 145 };
+      car.maxHp = maxHpMap[partial.carClass];
+      car.hp = car.maxHp;
+    }
+    this.broadcastSnapshot();
+  }
+
+  /**
+   * Step 1 (Host Phone): Create a local-Wi-Fi-only WebRTC Offer code to display as QR / share.
+   */
+  async createInviteCode(): Promise<string> {
+    if (this.pendingPeer) {
+      this.pendingPeer.pc.close();
+      this.pendingPeer = null;
+    }
+
+    const peerId = `p2p_${++this.peerCounter}`;
+    // Empty iceServers => pure local Wi-Fi host candidates, zero internet required!
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const dc = pc.createDataChannel('supcar', { ordered: false, maxRetransmits: 0 });
+    const slot: HostPeerSlot = { peerId, pc, dc, connected: false };
+    this.pendingPeer = slot;
+
+    dc.addEventListener('open', () => {
+      slot.connected = true;
+      this.peers.set(peerId, slot);
+      if (this.pendingPeer?.peerId === peerId) this.pendingPeer = null;
+      this.onPeerCountChange?.(this.connectedPeerCount);
+      this.sendToPeer(slot, { type: 'welcome', playerId: peerId });
+    });
+
+    dc.addEventListener('message', (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as ClientMessage;
+        this.handlePeerMessage(slot, msg);
+      } catch {
+        // ignore malformed packet
+      }
+    });
+
+    const cleanup = () => {
+      slot.connected = false;
+      this.peers.delete(peerId);
+      this.removePeerCar(peerId);
+      this.onPeerCountChange?.(this.connectedPeerCount);
+    };
+    dc.addEventListener('close', cleanup);
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        cleanup();
+      }
+    });
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitForIceGathering(pc);
+
+    if (!pc.localDescription?.sdp) {
+      throw new Error('Could not gather local Wi-Fi connection info.');
+    }
+    return packSdpSignal('offer', pc.localDescription.sdp);
+  }
+
+  /**
+   * Step 3 (Host Phone): Accept the Guest Phone's Answer code to finish direct Wi-Fi pairing.
+   */
+  async acceptAnswerCode(answerCode: string): Promise<void> {
+    if (!this.pendingPeer) {
+      throw new Error('Generate an invite code first before scanning a reply.');
+    }
+    const { type, sdp } = unpackSdpSignal(answerCode);
+    if (type !== 'answer') {
+      throw new Error('That looks like an invite code, not a guest reply code.');
+    }
+    await this.pendingPeer.pc.setRemoteDescription({ type: 'answer', sdp });
+  }
+
+  private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
+    if (msg.type === 'join_room' || msg.type === 'join_quick') {
+      this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass);
+      this.sendToPeer(slot, {
+        type: 'room_joined',
+        roomCode: 'WIFI',
+        playerId: slot.peerId,
+        state: this.state,
+      });
+      this.broadcastSnapshot();
+    } else if (msg.type === 'input' && msg.input) {
+      this.inputs.set(slot.peerId, {
+        seq: msg.input.seq,
+        steer: clamp(msg.input.steer, -1, 1),
+        throttle: clamp(msg.input.throttle, -1, 1),
+        fire: Boolean(msg.input.fire),
+        boost: Boolean(msg.input.boost),
+      });
+    } else if (msg.type === 'toggle_ready') {
+      this.toggleReady(slot.peerId);
+    } else if (msg.type === 'update_player') {
+      this.updatePlayer(slot.peerId, {
+        name: msg.name,
+        color: msg.color,
+        carClass: msg.carClass,
+      });
+    } else if (msg.type === 'return_to_lobby') {
+      this.returnToLobby();
+    } else if (msg.type === 'rematch' && this.state.phase === 'finished') {
+      this.startMatch();
+    } else if (msg.type === 'ping') {
+      this.sendToPeer(slot, { type: 'pong', t: msg.t, serverTime: Date.now() });
+    }
+  }
+
+  private addPeerCar(peerId: string, name: string, color: string, carClass?: CarClassId): void {
+    const existing = this.state.cars.find((c) => c.id === peerId);
+    if (existing) return;
+
+    if (this.state.cars.length >= MAX_PLAYERS) {
+      const botIdx = this.state.cars.findIndex((c) => c.isBot);
+      if (botIdx >= 0) {
+        const [removed] = this.state.cars.splice(botIdx, 1);
+        this.inputs.delete(removed.id);
+      }
+    }
+
+    const track = TRACKS[this.state.config.trackId];
+    const car = createCarState({
+      id: peerId,
+      name: name.trim().slice(0, 14).toUpperCase() || 'PHONE',
+      color: this.pickUniqueColor(color),
+      carClass: carClass ?? 'balanced',
+      isBot: false,
+      slotIndex: this.state.cars.length,
+      track,
+    });
+    if (this.state.phase === 'racing') {
+      car.shieldTimer = SPAWN_SHIELD_TIME;
+    }
+    this.state.cars.push(car);
+    this.syncBots();
+  }
+
+  private removePeerCar(peerId: string): void {
+    this.inputs.delete(peerId);
+    const idx = this.state.cars.findIndex((c) => c.id === peerId);
+    if (idx >= 0) {
+      this.state.cars.splice(idx, 1);
+      this.syncBots();
+      this.broadcastSnapshot();
+    }
+  }
+
+  private tick(): void {
+    if (this.state.phase === 'lobby') return;
+
+    for (const car of this.state.cars) {
+      if (car.isBot) {
+        this.inputs.set(car.id, computeBotInput(this.state, car, DT));
+      }
+    }
+
+    stepSimulation(this.state, this.inputs, this.ctx, DT);
+
+    this.snapshotCounter += 1;
+    // Deliver every tick to local renderer cleanly, and 20Hz to connected Wi-Fi peer phones
+    const newEvents = this.state.events.splice(0, this.state.events.length);
+    this.onLocalUpdate(this.state, newEvents);
+
+    if (this.snapshotCounter >= 3 || newEvents.length > 0) {
+      this.snapshotCounter = 0;
+      if (this.peers.size > 0) {
+        // Temporarily attach events for peer broadcast
+        const payload = JSON.stringify({
+          type: 'state',
+          state: { ...this.state, events: newEvents },
+        } satisfies ServerMessage);
+        for (const slot of this.peers.values()) {
+          if (slot.dc && slot.dc.readyState === 'open') {
+            slot.dc.send(payload);
+          }
+        }
+      }
+    }
+  }
+
+  private broadcastSnapshot(): void {
+    const newEvents = this.state.events.splice(0, this.state.events.length);
+    this.onLocalUpdate(this.state, newEvents);
+    const payload = JSON.stringify({
+      type: 'state',
+      state: { ...this.state, events: newEvents },
+    } satisfies ServerMessage);
+    for (const slot of this.peers.values()) {
+      if (slot.dc && slot.dc.readyState === 'open') {
+        slot.dc.send(payload);
+      }
+    }
+  }
+
+  private sendToPeer(slot: HostPeerSlot, msg: ServerMessage): void {
+    if (slot.dc && slot.dc.readyState === 'open') {
+      slot.dc.send(JSON.stringify(msg));
+    }
+  }
+
+  private syncBots(): void {
+    const humanCount = this.state.cars.filter((c) => !c.isBot).length;
+    const desiredBots = clamp(this.state.config.botCount, 0, MAX_PLAYERS - humanCount);
+    const bots = this.state.cars.filter((c) => c.isBot);
+
+    while (bots.length > desiredBots) {
+      const rem = bots.pop()!;
+      const idx = this.state.cars.findIndex((c) => c.id === rem.id);
+      if (idx >= 0) this.state.cars.splice(idx, 1);
+      this.inputs.delete(rem.id);
+    }
+
+    const track = TRACKS[this.state.config.trackId];
+    while (bots.length < desiredBots) {
+      const botId = `bot_${++this.botCounter}`;
+      const used = new Set(this.state.cars.map((c) => c.name));
+      const botName = BOT_NAMES.find((n) => !used.has(n)) ?? `BOT ${this.botCounter}`;
+      const botCar: CarState = createCarState({
+        id: botId,
+        name: botName,
+        color: this.pickUniqueColor(),
+        carClass: P2P_BOT_CLASSES[(this.botCounter - 1) % P2P_BOT_CLASSES.length],
+        isBot: true,
+        slotIndex: this.state.cars.length,
+        track,
+      });
+      this.state.cars.push(botCar);
+      bots.push(botCar);
+    }
+  }
+
+  private pickUniqueColor(preferred?: string): string {
+    const used = new Set(this.state.cars.map((c) => c.color.toLowerCase()));
+    if (preferred && /^#[0-9a-f]{6}$/i.test(preferred) && !used.has(preferred.toLowerCase())) {
+      return preferred;
+    }
+    for (const c of CAR_PALETTE) {
+      if (!used.has(c.toLowerCase())) return c;
+    }
+    return preferred ?? CAR_PALETTE[0];
+  }
+}
+
+/**
+ * Step 2 (Guest Phone): Accepts Host Phone's invite code, returns a short Answer code
+ * to show back to the Host Phone, and connects straight over local Wi-Fi WebRTC DataChannel.
+ */
+export class PhoneGuestPeer {
+  private pc: RTCPeerConnection;
+  private dc: RTCDataChannel | null = null;
+  private onMessage: (msg: ServerMessage) => void;
+  private onOpen: () => void;
+  private onClose: () => void;
+
+  constructor(opts: {
+    onMessage: (msg: ServerMessage) => void;
+    onOpen: () => void;
+    onClose: () => void;
+  }) {
+    this.pc = new RTCPeerConnection({ iceServers: [] });
+    this.onMessage = opts.onMessage;
+    this.onOpen = opts.onOpen;
+    this.onClose = opts.onClose;
+
+    this.pc.addEventListener('datachannel', (ev) => {
+      this.dc = ev.channel;
+      this.dc.addEventListener('open', () => this.onOpen());
+      this.dc.addEventListener('close', () => this.onClose());
+      this.dc.addEventListener('message', (msgEv) => {
+        try {
+          this.onMessage(JSON.parse(String(msgEv.data)) as ServerMessage);
+        } catch {
+          // ignore
+        }
+      });
+    });
+
+    this.pc.addEventListener('connectionstatechange', () => {
+      if (this.pc.connectionState === 'failed' || this.pc.connectionState === 'closed') {
+        this.onClose();
+      }
+    });
+  }
+
+  async acceptInviteAndCreateAnswer(inviteCode: string): Promise<string> {
+    const { type, sdp } = unpackSdpSignal(inviteCode);
+    if (type !== 'offer') {
+      throw new Error('Expected a Host invite code.');
+    }
+    await this.pc.setRemoteDescription({ type: 'offer', sdp });
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    await waitForIceGathering(this.pc);
+    if (!this.pc.localDescription?.sdp) {
+      throw new Error('Could not generate local Wi-Fi reply code.');
+    }
+    return packSdpSignal('answer', this.pc.localDescription.sdp);
+  }
+
+  send(msg: ClientMessage): void {
+    if (this.dc && this.dc.readyState === 'open') {
+      this.dc.send(JSON.stringify(msg));
+    }
+  }
+
+  close(): void {
+    this.dc?.close();
+    this.pc.close();
+  }
+}

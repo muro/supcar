@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0d1117" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <title>SUPCAR — Local Wi-Fi Combat Racing</title>
+  </head>
+  <body>
+    <main class="app-stage">
+      <canvas id="game-canvas" class="game-canvas" aria-label="SUPCAR race track"></canvas>
+
+      <!-- HOME / TITLE OVERLAY -->
+      <section id="home-overlay" class="overlay-screen">
+        <div class="lobby-shell">
+          <header class="brand-header">
+            <div>
+              <p class="eyebrow">DEATH RALLY × SUPER CARS II</p>
+              <h1 class="brand-title">SUPCAR</h1>
+              <p class="brand-sub">Checkpoint Brawl on Local Wi-Fi — No Online Server Needed</p>
+            </div>
+            <div class="header-badges">
+              <span id="conn-badge" class="status-pill">Phone Mode Ready</span>
+              <span id="gamepad-badge" class="status-pill status-pill--accent" hidden>Controller Ready</span>
+            </div>
+          </header>
+
+          <div class="lobby-grid">
+            <!-- Left card: Driver Setup & Primary Play Actions -->
+            <div class="panel">
+              <h2>Driver Setup</h2>
+              <label class="field-label" for="player-name-input">Racer Name</label>
+              <input
+                id="player-name-input"
+                class="text-input"
+                type="text"
+                maxlength="14"
+                autocomplete="nickname"
+                placeholder="DUKE"
+              />
+
+              <span class="field-label">Car Class</span>
+              <div id="class-picker" class="segmented segmented--3" role="group" aria-label="Choose car class">
+                <button type="button" class="seg-btn" data-class="light">Light</button>
+                <button type="button" class="seg-btn is-active" data-class="balanced">Rally</button>
+                <button type="button" class="seg-btn" data-class="heavy">Armored</button>
+              </div>
+              <p id="class-tagline" class="helper-text">Vagabond · Balanced rally · 100 HP</p>
+
+              <span class="field-label">Car Paint</span>
+              <div id="color-picker" class="color-swatches" role="radiogroup" aria-label="Choose car color"></div>
+
+              <div class="action-stack">
+                <button id="btn-create-lobby" type="button" class="btn btn--primary btn--lg">
+                  Create Race Lobby
+                </button>
+
+                <div class="action-row">
+                  <button id="btn-quick-play" type="button" class="btn btn--accent">
+                    Instant Solo Race
+                  </button>
+                  <button id="btn-phone-join" type="button" class="btn btn--secondary">
+                    Join Phone (P2P)
+                  </button>
+                </div>
+
+                <div id="server-actions" class="server-actions" hidden>
+                  <form id="join-code-form" class="code-form">
+                    <input
+                      id="room-code-input"
+                      class="text-input code-input"
+                      type="text"
+                      maxlength="4"
+                      placeholder="CODE"
+                      aria-label="Lobby code"
+                    />
+                    <button type="submit" class="btn btn--secondary">Join Code</button>
+                    <button id="btn-open-lan-qr" type="button" class="btn btn--ghost">
+                      Wi-Fi QR
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right card: Open Wi-Fi Lobbies & Controls -->
+            <div class="panel">
+              <div id="lan-rooms-block" class="rooms-block">
+                <div class="panel-head">
+                  <h2>Open Wi-Fi Lobbies</h2>
+                  <span id="lan-url-hint" class="mono-tag">Phones-only P2P ready</span>
+                </div>
+                <ul id="room-list" class="room-list">
+                  <li class="room-empty">
+                    No open lobbies yet — tap <strong>Create Race Lobby</strong> so friends on Wi-Fi can join you!
+                  </li>
+                </ul>
+              </div>
+
+              <div class="panel-head">
+                <h3>Controls</h3>
+                <button id="btn-home-controls" type="button" class="btn btn--ghost btn--sm">
+                  Configure
+                </button>
+              </div>
+              <div class="segmented segmented--3" role="group" aria-label="Steering control mode">
+                <button id="mode-direct-btn" type="button" class="seg-btn is-active">Direct Stick</button>
+                <button id="mode-buttons-btn" type="button" class="seg-btn">Left / Right</button>
+                <button id="mode-tilt-btn" type="button" class="seg-btn">Tilt Phone</button>
+              </div>
+              <p id="controls-summary" class="helper-text">
+                <strong>Direct Stick</strong> steers where you point. Switch to <strong>Left / Right</strong> buttons or <strong>Tilt</strong> anytime. One Fire button for weapons; MG auto-fires when aimed ahead.
+              </p>
+            </div>
+          </div>
+          <p id="home-error" class="error-banner" role="alert" hidden></p>
+        </div>
+      </section>
+
+      <!-- SHARED RACE LOBBY OVERLAY -->
+      <section id="room-overlay" class="overlay-screen" hidden>
+        <div class="lobby-shell">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <p id="room-mode-label" class="eyebrow">RACE LOBBY</p>
+                <h1 id="room-code-heading" class="room-title">LOBBY WIFI</h1>
+              </div>
+              <button id="btn-leave-lobby" type="button" class="btn btn--danger-outline btn--sm">
+                Quit Lobby
+              </button>
+            </div>
+
+            <div class="lobby-grid">
+              <!-- Left column: Invite Friends & Your Car/Ready -->
+              <div class="lobby-col">
+                <div id="lobby-qr-card" class="invite-card" hidden>
+                  <div id="lobby-inline-qr" class="qr-box qr-box--sm"></div>
+                  <div class="invite-meta">
+                    <strong>Invite Players on Wi-Fi</strong>
+                    <p class="helper-text">Scan QR or open this address on any phone on the same Wi-Fi:</p>
+                    <code id="lobby-join-url" class="url-code">http://localhost:3000</code>
+                    <div class="action-row">
+                      <button id="btn-copy-lobby-url" type="button" class="btn btn--secondary btn--sm">Copy Link</button>
+                      <button id="btn-lobby-qr-big" type="button" class="btn btn--ghost btn--sm">Big QR</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-group">
+                  <span class="field-label">Your Car Class</span>
+                  <div id="lobby-class-picker" class="segmented segmented--3" role="group" aria-label="Change car class in lobby">
+                    <button type="button" class="seg-btn" data-lobby-class="light">Light</button>
+                    <button type="button" class="seg-btn is-active" data-lobby-class="balanced">Rally</button>
+                    <button type="button" class="seg-btn" data-lobby-class="heavy">Armored</button>
+                  </div>
+                </div>
+
+                <div class="lobby-invite-bar">
+                  <button id="btn-toggle-ready" type="button" class="btn btn--secondary">
+                    Ready Up
+                  </button>
+                  <button id="btn-lobby-invite" type="button" class="btn btn--accent">
+                    + Pair Nearby Phone
+                  </button>
+                </div>
+
+                <div class="room-settings" id="host-controls">
+                  <div class="setting-group">
+                    <span class="field-label">Track</span>
+                    <div id="track-selector" class="segmented" role="group" aria-label="Select track">
+                      <button type="button" class="seg-btn is-active" data-track="amiga_circuit">Turbo Circuit</button>
+                      <button type="button" class="seg-btn" data-track="crossroads_brawl">Death Crossroads</button>
+                    </div>
+                  </div>
+                  <div class="setting-group">
+                    <span class="field-label">Race Laps</span>
+                    <div id="laps-selector" class="segmented segmented--3" role="group" aria-label="Select lap count">
+                      <button type="button" class="seg-btn" data-laps="3">3 Laps</button>
+                      <button type="button" class="seg-btn is-active" data-laps="5">5 Laps</button>
+                      <button type="button" class="seg-btn" data-laps="7">7 Laps</button>
+                    </div>
+                  </div>
+                  <div class="setting-group">
+                    <label class="field-label" for="bot-count-range">
+                      AI Bots: <strong id="bot-count-val">4</strong>
+                    </label>
+                    <input id="bot-count-range" type="range" min="0" max="5" value="4" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right column: Live Players & Start Race -->
+              <div class="lobby-col">
+                <div class="panel-head">
+                  <h2 class="roster-heading">Players &amp; Grid (<span id="roster-count">0</span>/6)</h2>
+                  <span id="ready-summary" class="status-pill">0/1 Ready</span>
+                </div>
+                <ul id="roster-list" class="roster-list"></ul>
+                <p id="guest-wait-hint" class="helper-text" hidden>
+                  Tap <strong>Ready Up</strong> — waiting for the host to start the race.
+                </p>
+                <button id="btn-start-match" type="button" class="btn btn--primary btn--lg">
+                  Start Race
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- IN-GAME HUD OVERLAY -->
+      <section id="hud-overlay" class="hud-overlay" hidden>
+        <div class="hud-top">
+          <div class="hud-top-left">
+            <div class="hud-stats">
+              <div class="stat-chip">
+                <span class="stat-label">POS</span>
+                <strong id="hud-rank">1/6</strong>
+              </div>
+              <div class="stat-chip stat-chip--score">
+                <span class="stat-label">PTS</span>
+                <strong id="hud-score">0</strong>
+              </div>
+              <div class="stat-chip">
+                <span class="stat-label">TIME</span>
+                <strong id="hud-timer">4:00</strong>
+              </div>
+              <div class="stat-chip">
+                <span class="stat-label">LAP</span>
+                <strong id="hud-lap">1/5</strong>
+              </div>
+            </div>
+            <ul id="kill-feed" class="kill-feed" aria-live="polite"></ul>
+          </div>
+
+          <div class="hud-actions">
+            <button id="btn-hud-invite" type="button" class="icon-btn" aria-label="Invite phones over Wi-Fi">
+              <span aria-hidden="true">QR</span>
+            </button>
+            <button id="btn-hud-controls" type="button" class="icon-btn" aria-label="Control settings">
+              <span aria-hidden="true">CTL</span>
+            </button>
+            <button id="btn-hud-mute" type="button" class="icon-btn" aria-label="Toggle sound">
+              <span id="mute-icon" aria-hidden="true">SFX</span>
+            </button>
+            <button id="btn-hud-leave" type="button" class="icon-btn icon-btn--danger" aria-label="Quit or open game menu">
+              <span aria-hidden="true">QUIT</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="countdown-banner" class="countdown-banner" hidden>3</div>
+
+        <div class="hud-bottom-meters">
+          <div class="meter-row">
+            <span class="meter-label">HULL</span>
+            <div class="meter-track">
+              <div id="hud-hp-fill" class="meter-fill meter-fill--hp" style="width: 100%"></div>
+            </div>
+          </div>
+          <div class="meter-row">
+            <span class="meter-label">NITRO</span>
+            <div class="meter-track">
+              <div id="hud-nitro-fill" class="meter-fill meter-fill--nitro" style="width: 55%"></div>
+            </div>
+          </div>
+          <div id="hud-mg-status" class="mg-status">AUTO-MG READY</div>
+        </div>
+
+        <!-- PHONE / TOUCH CONTROLS (ONE FIRE BUTTON + BOOST + DIRECT STICK / L-R BUTTONS / TILT) -->
+        <div id="touch-controls" class="touch-controls" hidden>
+          <div class="touch-left-pad">
+            <!-- Mode 1: Direct Screen-Direction Stick (default on phone) -->
+            <div id="direct-stick-wrap" class="direct-stick-wrap">
+              <button id="btn-direct-brake" type="button" class="brake-pill">STOP / REPAIR</button>
+              <div id="touch-stick-base" class="anchored-stick" aria-label="Direct direction joystick">
+                <span class="stick-dir stick-dir--n" aria-hidden="true">▲</span>
+                <span class="stick-dir stick-dir--s" aria-hidden="true">▼</span>
+                <span class="stick-dir stick-dir--w" aria-hidden="true">◀</span>
+                <span class="stick-dir stick-dir--e" aria-hidden="true">▶</span>
+                <div id="touch-stick-knob" class="touch-stick-knob"></div>
+              </div>
+            </div>
+
+            <!-- Mode 2: Dedicated Left / Right Buttons + Brake -->
+            <div id="lr-buttons-wrap" class="lr-buttons-wrap" hidden>
+              <button id="btn-touch-brake" type="button" class="brake-pill">BRAKE</button>
+              <div class="lr-row">
+                <button id="btn-steer-left" type="button" class="steer-btn" aria-label="Steer left">
+                  <span aria-hidden="true">◀</span>
+                </button>
+                <button id="btn-steer-right" type="button" class="steer-btn" aria-label="Steer right">
+                  <span aria-hidden="true">▶</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Mode 3: Tilt / Accelerometer Gauge + Brake -->
+            <div id="tilt-hud" class="tilt-hud" hidden>
+              <span class="tilt-caption">TILT TO STEER</span>
+              <div class="tilt-bar">
+                <div id="tilt-indicator" class="tilt-indicator"></div>
+              </div>
+              <div class="tilt-btn-row">
+                <button id="btn-tilt-brake" type="button" class="brake-pill">BRAKE</button>
+                <button id="btn-tilt-cal" type="button" class="btn btn--ghost btn--sm">Zero</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="touch-right-pad">
+            <button id="touch-boost-btn" type="button" class="action-circle action-circle--boost">
+              <span>NITRO</span>
+            </button>
+            <button id="touch-fire-btn" type="button" class="action-circle action-circle--fire">
+              <strong id="fire-btn-label">MG</strong>
+              <small id="fire-btn-sub">FIRE</small>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- POST-MATCH RESULTS OVERLAY -->
+      <section id="results-overlay" class="overlay-screen" hidden>
+        <div class="lobby-shell lobby-shell--narrow">
+          <div class="panel">
+            <p class="eyebrow">CHECKPOINT BRAWL FINISHED</p>
+            <h1 id="winner-heading" class="room-title">WINNER</h1>
+            <ol id="results-list" class="results-list"></ol>
+            <div class="action-row">
+              <button id="btn-rematch" type="button" class="btn btn--primary">Race Again</button>
+              <button id="btn-results-return-lobby" type="button" class="btn btn--accent">Back to Lobby</button>
+              <button id="btn-results-lobby" type="button" class="btn btn--secondary">Quit to Menu</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- NATIVE MODAL DIALOG: IN-RACE GAME / QUIT MENU -->
+    <dialog id="pause-dialog" class="modal-dialog" closedby="any" aria-labelledby="pause-dialog-title">
+      <div class="dialog-head">
+        <h1 id="pause-dialog-title">Race Menu</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Resume race">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+      <p class="helper-text">
+        The live multiplayer race keeps running in the background while this menu is open.
+      </p>
+      <div class="action-stack">
+        <form method="dialog">
+          <button type="submit" value="resume" class="btn btn--primary btn--full" autofocus>
+            Resume Race
+          </button>
+        </form>
+        <button id="btn-pause-to-lobby" type="button" class="btn btn--accent">
+          Back to Race Lobby
+        </button>
+        <button id="btn-pause-controls" type="button" class="btn btn--secondary">
+          Controls &amp; Steering
+        </button>
+        <button id="btn-pause-quit" type="button" class="btn btn--danger-outline">
+          Quit to Main Menu
+        </button>
+      </div>
+    </dialog>
+
+    <!-- NATIVE MODAL DIALOG: LOCAL WI-FI SERVER QR -->
+    <dialog id="lan-dialog" class="modal-dialog" closedby="any" aria-labelledby="lan-dialog-title">
+      <div class="dialog-head">
+        <h1 id="lan-dialog-title">Join on Local Wi-Fi</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Close dialog">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+      <p class="helper-text">
+        Scan with any phone camera on the same Wi-Fi network — no app install or internet needed.
+      </p>
+      <div id="lan-qr-box" class="qr-box"></div>
+      <div class="copy-row">
+        <code id="lan-url-code" class="url-code">http://localhost:3000</code>
+        <button id="btn-copy-lan" type="button" class="btn btn--secondary btn--sm">Copy</button>
+      </div>
+    </dialog>
+
+    <!-- NATIVE MODAL DIALOG: PHONE-TO-PHONE P2P PAIRING (ZERO DESKTOP / ZERO SERVER) -->
+    <dialog id="p2p-dialog" class="modal-dialog" closedby="any" aria-labelledby="p2p-dialog-title">
+      <div class="dialog-head">
+        <h1 id="p2p-dialog-title">Pair Nearby Phone (No Server)</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Close dialog">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+
+      <!-- Host Flow -->
+      <div id="p2p-host-flow" hidden>
+        <p class="helper-text">
+          <strong>Step 1:</strong> Let your friend scan this QR or send them the code via AirDrop / Share.
+        </p>
+        <div id="p2p-offer-qr" class="qr-box"></div>
+        <div class="action-row">
+          <button id="btn-share-offer" type="button" class="btn btn--accent btn--sm">Share / AirDrop</button>
+          <button id="btn-copy-offer" type="button" class="btn btn--secondary btn--sm">Copy Code</button>
+        </div>
+
+        <p class="helper-text">
+          <strong>Step 2:</strong> Scan or paste their reply code to link both phones directly over Wi-Fi.
+        </p>
+        <div class="scanner-wrap" id="host-scanner-wrap" hidden>
+          <video id="host-scan-video" class="scan-video" playsinline muted></video>
+        </div>
+        <div class="code-form">
+          <input
+            id="p2p-answer-input"
+            class="text-input"
+            type="text"
+            placeholder="Paste guest reply code (SC1...)"
+            aria-label="Guest reply code"
+          />
+          <button id="btn-scan-answer" type="button" class="btn btn--secondary btn--sm" hidden>Scan</button>
+          <button id="btn-accept-answer" type="button" class="btn btn--primary btn--sm">Link</button>
+        </div>
+      </div>
+
+      <!-- Guest Flow -->
+      <div id="p2p-guest-flow" hidden>
+        <p class="helper-text">
+          <strong>Step 1:</strong> Scan or paste the Host Phone's invite code.
+        </p>
+        <div class="scanner-wrap" id="guest-scanner-wrap" hidden>
+          <video id="guest-scan-video" class="scan-video" playsinline muted></video>
+        </div>
+        <div class="code-form">
+          <input
+            id="p2p-offer-input"
+            class="text-input"
+            type="text"
+            placeholder="Paste host invite code (SC1...)"
+            aria-label="Host invite code"
+          />
+          <button id="btn-scan-offer" type="button" class="btn btn--secondary btn--sm" hidden>Scan</button>
+          <button id="btn-create-answer" type="button" class="btn btn--primary btn--sm">Next</button>
+        </div>
+
+        <div id="p2p-guest-step2" hidden>
+          <p class="helper-text">
+            <strong>Step 2:</strong> Show this reply QR to the Host Phone (or tap Share) — you will drop right into the lobby!
+          </p>
+          <div id="p2p-answer-qr" class="qr-box"></div>
+          <div class="action-row">
+            <button id="btn-share-answer" type="button" class="btn btn--accent btn--sm">Share / AirDrop</button>
+            <button id="btn-copy-answer" type="button" class="btn btn--secondary btn--sm">Copy Reply</button>
+          </div>
+        </div>
+      </div>
+
+      <p id="p2p-status" class="helper-text" role="status"></p>
+    </dialog>
+
+    <!-- NATIVE MODAL DIALOG: CONTROLS & INPUT SETTINGS -->
+    <dialog id="controls-dialog" class="modal-dialog" closedby="any" aria-labelledby="controls-dialog-title">
+      <div class="dialog-head">
+        <h1 id="controls-dialog-title">Controls &amp; Input</h1>
+        <form method="dialog">
+          <button class="icon-btn" value="close" aria-label="Close dialog">
+            <span aria-hidden="true">✕</span>
+          </button>
+        </form>
+      </div>
+
+      <div class="setting-group">
+        <span class="field-label">Steering Mode</span>
+        <div class="segmented segmented--3" role="group" aria-label="Phone steering mode">
+          <button id="dlg-mode-direct" type="button" class="seg-btn is-active">Direct Stick</button>
+          <button id="dlg-mode-buttons" type="button" class="seg-btn">Left / Right</button>
+          <button id="dlg-mode-tilt" type="button" class="seg-btn">Tilt</button>
+        </div>
+      </div>
+
+      <label class="toggle-row">
+        <input id="chk-auto-gas" type="checkbox" checked />
+        <span>Auto-Accelerate on Phone (recommended)</span>
+      </label>
+
+      <label class="toggle-row">
+        <input id="chk-show-touch" type="checkbox" />
+        <span>Always Show On-Screen Touch Controls</span>
+      </label>
+
+      <div id="dlg-tilt-actions" class="action-row" hidden>
+        <button id="btn-dlg-calibrate" type="button" class="btn btn--secondary btn--sm">
+          Calibrate Current Tilt as Center
+        </button>
+      </div>
+
+      <div class="controls-legend">
+        <p><strong>Auto Machine Gun:</strong> Hold your nose aimed at a rival straight ahead to auto-fire.</p>
+        <p><strong>One Fire Button:</strong> Triggers collected Mines, Track Missiles, or Orbiting Missiles (or fires MG when empty).</p>
+        <p><strong>Controller (Bluetooth / USB):</strong> Stick/D-Pad steer · RT gas · LT brake · A/X/RB fire · B/Y/LB nitro.</p>
+        <p><strong>Keyboard:</strong> WASD / Arrows drive · Space / Click fire · Shift nitro · M mute.</p>
+      </div>
+      <p id="dlg-controls-status" class="helper-text"></p>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

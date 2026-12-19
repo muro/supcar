@@ -1,0 +1,25 @@
+{
+  "name": "supcar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @supcar/shared && concurrently -n server,client -c cyan,magenta \"npm run dev -w @supcar/server\" \"npm run dev -w @supcar/client\"",
+    "build": "npm run build -w @supcar/shared && npm run build -w @supcar/server && npm run build -w @supcar/client",
+    "start": "node server/dist/index.js",
+    "typecheck": "npm run build -w @supcar/shared && npm run typecheck -w @supcar/server && npm run typecheck -w @supcar/client",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "concurrently": "^9.1.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

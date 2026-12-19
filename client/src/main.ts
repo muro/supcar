@@ -1,0 +1,1106 @@
+import './styles.css';
+import {
+  CAR_CLASSES,
+  CAR_PALETTE,
+  CarClassId,
+  DEFAULT_LAPS,
+  GameEvent,
+  GameState,
+  LanInfo,
+  MG_LOCK_DELAY,
+  RoomSummary,
+  SpecialWeaponType,
+  TrackId,
+} from '@supcar/shared';
+import { addCameraImpulse, createCamera, updateDynamicCamera } from './camera.js';
+import { SoundEngine } from './audio.js';
+import { InputController, SteerMode } from './input.js';
+import { NetworkClient } from './network.js';
+import { renderQrSvg } from './qr.js';
+import { isCameraQrScanSupported, QrCameraScanner } from './qrScanner.js';
+import { GameRenderer } from './renderer.js';
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+}
+
+// Safari fallback for <dialog closedby="any"> light-dismiss
+function installDialogLightDismissFallback(): void {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const outside = (e: PointerEvent, dialog: HTMLDialogElement) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e, dialog);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e, dialog)) dialog.close();
+    });
+  }
+}
+
+function formatTimer(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${rem.toString().padStart(2, '0')}`;
+}
+
+function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: string; sub: string } {
+  if (!weapon) return { main: 'MG', sub: 'FIRE' };
+  if (weapon === 'mine') return { main: `MINE ×${ammo}`, sub: 'DROP' };
+  if (weapon === 'track_missile') return { main: `MISSILE ×${ammo}`, sub: 'LAUNCH' };
+  return { main: 'ORBIT', sub: 'SPIN x3' };
+}
+
+function bootstrap(): void {
+  installDialogLightDismissFallback();
+
+  // Register offline PWA service worker when supported (enables phone-only play offline)
+  if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
+  const canvas = byId<HTMLCanvasElement>('game-canvas');
+  const renderer = new GameRenderer(canvas);
+  const camera = createCamera();
+  const sound = new SoundEngine();
+  const scanner = new QrCameraScanner();
+
+  // DOM refs
+  const homeOverlay = byId<HTMLElement>('home-overlay');
+  const roomOverlay = byId<HTMLElement>('room-overlay');
+  const hudOverlay = byId<HTMLElement>('hud-overlay');
+  const resultsOverlay = byId<HTMLElement>('results-overlay');
+
+  const connBadge = byId<HTMLElement>('conn-badge');
+  const gamepadBadge = byId<HTMLElement>('gamepad-badge');
+  const nameInput = byId<HTMLInputElement>('player-name-input');
+  const classPicker = byId<HTMLElement>('class-picker');
+  const classTagline = byId<HTMLElement>('class-tagline');
+  const colorPicker = byId<HTMLElement>('color-picker');
+  const homeError = byId<HTMLElement>('home-error');
+  const serverActions = byId<HTMLElement>('server-actions');
+  const roomListEl = byId<HTMLUListElement>('room-list');
+  const lanUrlHint = byId<HTMLElement>('lan-url-hint');
+  const roomCodeInput = byId<HTMLInputElement>('room-code-input');
+
+  const roomModeLabel = byId<HTMLElement>('room-mode-label');
+  const roomCodeHeading = byId<HTMLElement>('room-code-heading');
+  const lobbyQrCard = byId<HTMLElement>('lobby-qr-card');
+  const lobbyInlineQr = byId<HTMLElement>('lobby-inline-qr');
+  const lobbyJoinUrl = byId<HTMLElement>('lobby-join-url');
+  const lobbyClassPicker = byId<HTMLElement>('lobby-class-picker');
+  const btnToggleReady = byId<HTMLButtonElement>('btn-toggle-ready');
+  const readySummary = byId<HTMLElement>('ready-summary');
+  const guestWaitHint = byId<HTMLElement>('guest-wait-hint');
+  const hostControls = byId<HTMLElement>('host-controls');
+  const trackSelector = byId<HTMLElement>('track-selector');
+  const lapsSelector = byId<HTMLElement>('laps-selector');
+  const botCountRange = byId<HTMLInputElement>('bot-count-range');
+  const botCountVal = byId<HTMLElement>('bot-count-val');
+  const rosterCount = byId<HTMLElement>('roster-count');
+  const rosterList = byId<HTMLUListElement>('roster-list');
+  const btnLobbyInvite = byId<HTMLButtonElement>('btn-lobby-invite');
+  const btnStartMatch = byId<HTMLButtonElement>('btn-start-match');
+
+  const hudRank = byId<HTMLElement>('hud-rank');
+  const hudScore = byId<HTMLElement>('hud-score');
+  const hudTimer = byId<HTMLElement>('hud-timer');
+  const hudLap = byId<HTMLElement>('hud-lap');
+  const killFeedEl = byId<HTMLUListElement>('kill-feed');
+  const countdownBanner = byId<HTMLElement>('countdown-banner');
+  const hudHpFill = byId<HTMLElement>('hud-hp-fill');
+  const hudNitroFill = byId<HTMLElement>('hud-nitro-fill');
+  const hudMgStatus = byId<HTMLElement>('hud-mg-status');
+  const muteIcon = byId<HTMLElement>('mute-icon');
+
+  const touchControlsEl = byId<HTMLElement>('touch-controls');
+  const directStickWrap = byId<HTMLElement>('direct-stick-wrap');
+  const lrButtonsWrap = byId<HTMLElement>('lr-buttons-wrap');
+  const touchStickBase = byId<HTMLElement>('touch-stick-base');
+  const touchStickKnob = byId<HTMLElement>('touch-stick-knob');
+  const directBrakeBtn = byId<HTMLButtonElement>('btn-direct-brake');
+  const steerLeftBtn = byId<HTMLButtonElement>('btn-steer-left');
+  const steerRightBtn = byId<HTMLButtonElement>('btn-steer-right');
+  const touchBrakeBtn = byId<HTMLButtonElement>('btn-touch-brake');
+  const tiltBrakeBtn = byId<HTMLButtonElement>('btn-tilt-brake');
+  const tiltHud = byId<HTMLElement>('tilt-hud');
+  const tiltIndicator = byId<HTMLElement>('tilt-indicator');
+  const touchFireBtn = byId<HTMLButtonElement>('touch-fire-btn');
+  const touchBoostBtn = byId<HTMLButtonElement>('touch-boost-btn');
+  const fireBtnLabel = byId<HTMLElement>('fire-btn-label');
+  const fireBtnSub = byId<HTMLElement>('fire-btn-sub');
+
+  const winnerHeading = byId<HTMLElement>('winner-heading');
+  const resultsList = byId<HTMLOListElement>('results-list');
+  const btnRematch = byId<HTMLButtonElement>('btn-rematch');
+
+  // Native Modal Dialogs
+  const pauseDialog = byId<HTMLDialogElement>('pause-dialog');
+  const btnPauseToLobby = byId<HTMLButtonElement>('btn-pause-to-lobby');
+  const lanDialog = byId<HTMLDialogElement>('lan-dialog');
+  const lanQrBox = byId<HTMLElement>('lan-qr-box');
+  const lanUrlCode = byId<HTMLElement>('lan-url-code');
+
+  const p2pDialog = byId<HTMLDialogElement>('p2p-dialog');
+  const p2pDialogTitle = byId<HTMLElement>('p2p-dialog-title');
+  const p2pHostFlow = byId<HTMLElement>('p2p-host-flow');
+  const p2pGuestFlow = byId<HTMLElement>('p2p-guest-flow');
+  const p2pOfferQr = byId<HTMLElement>('p2p-offer-qr');
+  const p2pAnswerInput = byId<HTMLInputElement>('p2p-answer-input');
+  const p2pOfferInput = byId<HTMLInputElement>('p2p-offer-input');
+  const p2pGuestStep2 = byId<HTMLElement>('p2p-guest-step2');
+  const p2pAnswerQr = byId<HTMLElement>('p2p-answer-qr');
+  const p2pStatus = byId<HTMLElement>('p2p-status');
+  const hostScannerWrap = byId<HTMLElement>('host-scanner-wrap');
+  const hostScanVideo = byId<HTMLVideoElement>('host-scan-video');
+  const guestScannerWrap = byId<HTMLElement>('guest-scanner-wrap');
+  const guestScanVideo = byId<HTMLVideoElement>('guest-scan-video');
+  const btnScanAnswer = byId<HTMLButtonElement>('btn-scan-answer');
+  const btnScanOffer = byId<HTMLButtonElement>('btn-scan-offer');
+
+  const controlsDialog = byId<HTMLDialogElement>('controls-dialog');
+  const chkAutoGas = byId<HTMLInputElement>('chk-auto-gas');
+  const chkShowTouch = byId<HTMLInputElement>('chk-show-touch');
+  const dlgTiltActions = byId<HTMLElement>('dlg-tilt-actions');
+  const dlgControlsStatus = byId<HTMLElement>('dlg-controls-status');
+
+  // Always reset dialog.returnValue on close per dialog best practices
+  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog]) {
+    dlg.addEventListener('close', () => {
+      dlg.returnValue = '';
+      scanner.stop(hostScanVideo);
+      scanner.stop(guestScanVideo);
+      hostScannerWrap.hidden = true;
+      guestScannerWrap.hidden = true;
+    });
+  }
+
+  // Pressing Esc during a race opens the Quit / Race Menu dialog cleanly
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Escape') return;
+    if (pauseDialog.open || lanDialog.open || p2pDialog.open || controlsDialog.open) return;
+    const phase = net.latestState?.phase;
+    if (phase === 'countdown' || phase === 'racing') {
+      e.preventDefault();
+      openPauseMenu();
+    }
+  });
+
+  // Persisted racer prefs
+  let selectedColor: string =
+    localStorage.getItem('supcar_color') || CAR_PALETTE[Math.floor(Math.random() * CAR_PALETTE.length)];
+  const savedClass = localStorage.getItem('supcar_class');
+  let selectedClass: CarClassId =
+    savedClass === 'light' || savedClass === 'balanced' || savedClass === 'heavy'
+      ? savedClass
+      : 'balanced';
+  nameInput.value = localStorage.getItem('supcar_name') || `RACER${Math.floor(10 + Math.random() * 89)}`;
+  let forceShowTouch = false;
+  let lanInfo: LanInfo | null = null;
+  let currentOfferCode = '';
+  let currentAnswerCode = '';
+  let lastCountdownNum = -1;
+  let lastRenderedPhase: GameState['phase'] | null = null;
+
+  const syncClassUI = () => {
+    const spec = CAR_CLASSES[selectedClass];
+    classTagline.textContent = `${spec.label} · ${spec.tagline}`;
+    for (const btn of classPicker.querySelectorAll<HTMLButtonElement>('[data-class]')) {
+      btn.classList.toggle('is-active', btn.dataset.class === selectedClass);
+    }
+  };
+  for (const btn of classPicker.querySelectorAll<HTMLButtonElement>('[data-class]')) {
+    btn.addEventListener('click', () => {
+      selectedClass = btn.dataset.class as CarClassId;
+      localStorage.setItem('supcar_class', selectedClass);
+      syncClassUI();
+    });
+  }
+  syncClassUI();
+
+  // Build car paint swatches
+  const renderSwatches = () => {
+    colorPicker.innerHTML = '';
+    for (const hex of CAR_PALETTE) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `color-swatch${hex === selectedColor ? ' is-selected' : ''}`;
+      btn.style.backgroundColor = hex;
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(hex === selectedColor));
+      btn.setAttribute('aria-label', `Car color ${hex}`);
+      btn.addEventListener('click', () => {
+        selectedColor = hex;
+        localStorage.setItem('supcar_color', hex);
+        renderSwatches();
+      });
+      colorPicker.appendChild(btn);
+    }
+  };
+  renderSwatches();
+
+  nameInput.addEventListener('change', () => {
+    localStorage.setItem('supcar_name', nameInput.value.trim().slice(0, 14));
+  });
+
+  const showError = (msg: string) => {
+    homeError.textContent = msg;
+    homeError.hidden = !msg;
+  };
+
+  // Saved steering mode (default Direct Stick on phones so steering never flips upside-down)
+  const savedMode = localStorage.getItem('supcar_steer_mode');
+  const initialSteerMode: SteerMode =
+    savedMode === 'buttons' || savedMode === 'direct' ? savedMode : 'direct';
+
+  // Input Controller (Direct Stick + L/R Buttons + Tilt + Gamepad + Keyboard)
+  const input = new InputController({
+    initialMode: initialSteerMode,
+    onMuteToggle: () => {
+      const muted = sound.toggleMute();
+      muteIcon.textContent = muted ? 'MUTE' : 'SFX';
+    },
+    onAnyUserGesture: () => sound.unlock(),
+    onStatusChange: ({ gamepadName, steerMode }) => {
+      gamepadBadge.hidden = !gamepadName;
+      if (gamepadName) {
+        gamepadBadge.textContent = 'Controller Ready';
+      }
+      syncSteerModeUI(steerMode);
+    },
+  });
+
+  input.bindCanvasMouseFire(canvas, () => sound.unlock());
+  input.bindTouchControls({
+    stickBase: touchStickBase,
+    directBrakeBtn,
+    steerLeftBtn,
+    steerRightBtn,
+    brakeBtn: touchBrakeBtn,
+    tiltBrakeZone: tiltBrakeBtn,
+    fireBtn: touchFireBtn,
+    boostBtn: touchBoostBtn,
+    onGesture: () => sound.unlock(),
+  });
+
+  forceShowTouch = input.isTouchDevice;
+  chkShowTouch.checked = forceShowTouch;
+
+  const syncSteerModeUI = (mode: SteerMode) => {
+    byId('mode-direct-btn').classList.toggle('is-active', mode === 'direct');
+    byId('mode-buttons-btn').classList.toggle('is-active', mode === 'buttons');
+    byId('mode-tilt-btn').classList.toggle('is-active', mode === 'tilt');
+    byId('dlg-mode-direct').classList.toggle('is-active', mode === 'direct');
+    byId('dlg-mode-buttons').classList.toggle('is-active', mode === 'buttons');
+    byId('dlg-mode-tilt').classList.toggle('is-active', mode === 'tilt');
+
+    directStickWrap.hidden = mode !== 'direct';
+    lrButtonsWrap.hidden = mode !== 'buttons';
+    tiltHud.hidden = mode !== 'tilt';
+    dlgTiltActions.hidden = mode !== 'tilt';
+  };
+  syncSteerModeUI(initialSteerMode);
+
+  const applySteerMode = async (mode: SteerMode) => {
+    sound.unlock();
+    const res = await input.setSteerMode(mode);
+    if (!res.ok) {
+      dlgControlsStatus.textContent = res.message ?? 'Tilt mode unavailable.';
+      showError(res.message ?? 'Tilt mode unavailable.');
+      return;
+    }
+    if (mode !== 'tilt') {
+      localStorage.setItem('supcar_steer_mode', mode);
+    }
+    dlgControlsStatus.textContent =
+      mode === 'tilt'
+        ? 'Tilt active — hold phone comfortably and tap Zero to calibrate.'
+        : mode === 'buttons'
+          ? 'Left / Right arcade buttons active.'
+          : 'Direct Stick active — push toward the direction you want to drive.';
+    showError('');
+    if (mode === 'tilt') {
+      forceShowTouch = true;
+      chkShowTouch.checked = true;
+    }
+    syncSteerModeUI(mode);
+  };
+
+  byId('mode-direct-btn').addEventListener('click', () => void applySteerMode('direct'));
+  byId('mode-buttons-btn').addEventListener('click', () => void applySteerMode('buttons'));
+  byId('mode-tilt-btn').addEventListener('click', () => void applySteerMode('tilt'));
+  byId('dlg-mode-direct').addEventListener('click', () => void applySteerMode('direct'));
+  byId('dlg-mode-buttons').addEventListener('click', () => void applySteerMode('buttons'));
+  byId('dlg-mode-tilt').addEventListener('click', () => void applySteerMode('tilt'));
+  byId('btn-tilt-cal').addEventListener('click', () => input.calibrateTilt());
+  byId('btn-dlg-calibrate').addEventListener('click', () => {
+    input.calibrateTilt();
+    dlgControlsStatus.textContent = 'Tilt center calibrated!';
+  });
+
+  chkAutoGas.addEventListener('change', () => {
+    input.setAutoThrottle(chkAutoGas.checked);
+  });
+  chkShowTouch.addEventListener('change', () => {
+    forceShowTouch = chkShowTouch.checked;
+    updateTouchVisibility();
+  });
+
+  const updateTouchVisibility = () => {
+    const inRace = net.latestState && (net.latestState.phase === 'countdown' || net.latestState.phase === 'racing');
+    touchControlsEl.hidden = !(inRace && (forceShowTouch || input.isTouchDevice || input.mode === 'tilt'));
+  };
+
+  // Network Client (handles WS Local Server + Phone Host P2P + Phone Guest P2P)
+  const net = new NetworkClient({
+    onServerStatus: (online) => {
+      serverActions.hidden = !online;
+      connBadge.textContent = online ? 'Wi-Fi Server Connected' : 'Phone-Only Mode (No Server)';
+      if (online) {
+        void net.fetchLanInfo().then((info) => {
+          lanInfo = info;
+          if (info) {
+            lanUrlHint.textContent = info.primaryUrl;
+          }
+        });
+      } else {
+        lanUrlHint.textContent = 'Phones-only P2P ready';
+      }
+    },
+    onRoomList: (rooms) => renderRoomList(rooms),
+    onRoomJoined: (_code, state) => {
+      showError('');
+      p2pDialog.close();
+      renderer.clearEffects();
+      lastCountdownNum = -1;
+      syncScreens(state);
+    },
+    onState: (state, newEvents) => {
+      if (state.phase === 'countdown' && lastRenderedPhase !== 'countdown') {
+        renderer.clearEffects();
+        lastCountdownNum = -1;
+      }
+      handleStateEvents(state, newEvents);
+      if (state.phase !== lastRenderedPhase || state.phase === 'lobby') {
+        syncScreens(state);
+      }
+      updateHud(state);
+    },
+    onError: (message) => {
+      showError(message);
+      p2pStatus.textContent = message;
+    },
+    onPeerCountChange: (count) => {
+      if (net.mode === 'phone_host') {
+        p2pStatus.textContent =
+          count > 0 ? `${count} phone(s) linked over local Wi-Fi!` : '';
+        if (net.latestState) syncScreens(net.latestState);
+      }
+    },
+  });
+
+  net.connect();
+
+  // Check URL ?room=XXXX for instant LAN QR join!
+  const urlRoom = new URLSearchParams(window.location.search).get('room');
+  if (urlRoom) {
+    roomCodeInput.value = urlRoom.toUpperCase().slice(0, 4);
+    const waitJoin = setInterval(() => {
+      if (net.serverAvailable) {
+        clearInterval(waitJoin);
+        net.send({
+          type: 'join_room',
+          code: urlRoom.toUpperCase(),
+          name: getDriverName(),
+          color: selectedColor,
+          carClass: selectedClass,
+        });
+      }
+    }, 250);
+    setTimeout(() => clearInterval(waitJoin), 6000);
+  }
+
+  function getDriverName(): string {
+    return nameInput.value.trim().slice(0, 14).toUpperCase() || 'RACER';
+  }
+
+  function renderRoomList(rooms: RoomSummary[]): void {
+    roomListEl.innerHTML = '';
+    if (rooms.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'room-empty';
+      li.innerHTML = net.serverAvailable
+        ? 'No open lobbies yet — tap <strong>Create Race Lobby</strong> so friends on Wi-Fi can join you.'
+        : 'No desktop server needed — tap <strong>Create Race Lobby</strong> to host on this phone, or <strong>Instant Solo Race</strong>.';
+      roomListEl.appendChild(li);
+      return;
+    }
+
+    for (const r of rooms) {
+      const li = document.createElement('li');
+      li.className = 'room-item';
+      const info = document.createElement('div');
+      const trackName = r.trackId === 'crossroads_brawl' ? 'Death Crossroads' : 'Turbo Circuit';
+      const phaseLabel = r.phase === 'lobby' ? 'Waiting in Lobby' : r.phase === 'racing' ? 'Racing' : r.phase;
+      info.innerHTML = `<strong>LOBBY ${r.code}</strong> · ${r.hostName}<br><small style="color:var(--muted)">${trackName} · ${r.humanCount} player${r.humanCount === 1 ? '' : 's'} (${r.totalCars}/${r.maxPlayers} grid) · ${phaseLabel}</small>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn--accent btn--sm';
+      btn.textContent = r.phase === 'lobby' ? 'Join Lobby' : 'Join Race';
+      btn.addEventListener('click', () => {
+        sound.unlock();
+        net.send({
+          type: 'join_room',
+          code: r.code,
+          name: getDriverName(),
+          color: selectedColor,
+          carClass: selectedClass,
+        });
+      });
+      li.append(info, btn);
+      roomListEl.appendChild(li);
+    }
+  }
+
+  function syncScreens(state: GameState | null): void {
+    if (!state) {
+      lastRenderedPhase = null;
+      homeOverlay.hidden = false;
+      roomOverlay.hidden = true;
+      hudOverlay.hidden = true;
+      resultsOverlay.hidden = true;
+      touchControlsEl.hidden = true;
+      sound.updateEngine(0, false, false);
+      return;
+    }
+
+    lastRenderedPhase = state.phase;
+    homeOverlay.hidden = true;
+    roomOverlay.hidden = state.phase !== 'lobby';
+    hudOverlay.hidden = state.phase !== 'countdown' && state.phase !== 'racing';
+    resultsOverlay.hidden = state.phase !== 'finished';
+    updateTouchVisibility();
+
+    if (state.phase === 'lobby') {
+      if (pauseDialog.open) pauseDialog.close();
+      const isHost = state.hostId === net.playerId;
+      const myCar = state.cars.find((c) => c.id === net.playerId);
+      const humans = state.cars.filter((c) => !c.isBot);
+      const readyHumans = humans.filter((c) => c.ready).length;
+
+      roomModeLabel.textContent =
+        net.mode === 'phone_host'
+          ? 'PHONE WI-FI LOBBY (NO SERVER)'
+          : net.mode === 'phone_guest'
+            ? 'JOINED HOST PHONE (WI-FI P2P)'
+            : 'LOCAL WI-FI RACE LOBBY';
+      roomCodeHeading.textContent =
+        net.mode === 'ws' ? `LOBBY ${state.roomCode}` : 'PHONE WI-FI LOBBY';
+
+      // Show inline scannable Wi-Fi QR right inside LAN lobbies so friends join immediately
+      if (net.mode === 'ws') {
+        const baseUrl = lanInfo?.primaryUrl || window.location.origin;
+        const joinUrl = `${baseUrl}/?room=${state.roomCode}`;
+        lobbyQrCard.hidden = false;
+        if (lobbyJoinUrl.textContent !== joinUrl) {
+          lobbyJoinUrl.textContent = joinUrl;
+          lobbyInlineQr.innerHTML = renderQrSvg(joinUrl);
+        }
+      } else {
+        lobbyQrCard.hidden = true;
+      }
+
+      hostControls.hidden = !isHost;
+      btnStartMatch.hidden = !isHost;
+      guestWaitHint.hidden = isHost;
+      btnLobbyInvite.hidden = net.mode !== 'phone_host';
+
+      // Ready button + live summary
+      const amReady = Boolean(myCar?.ready);
+      btnToggleReady.textContent = amReady ? 'Ready ✓' : 'Ready Up';
+      btnToggleReady.classList.toggle('btn--ready', amReady);
+      btnToggleReady.classList.toggle('btn--secondary', !amReady);
+      readySummary.textContent = `${readyHumans}/${humans.length} Ready`;
+      btnStartMatch.textContent =
+        humans.length > 1 ? `Start Race (${readyHumans}/${humans.length} Ready)` : 'Start Race';
+
+      // Sync in-lobby car class buttons
+      const activeClass = myCar?.carClass ?? selectedClass;
+      for (const b of lobbyClassPicker.querySelectorAll<HTMLButtonElement>('[data-lobby-class]')) {
+        b.classList.toggle('is-active', b.dataset.lobbyClass === activeClass);
+      }
+
+      for (const b of trackSelector.querySelectorAll<HTMLButtonElement>('[data-track]')) {
+        b.classList.toggle('is-active', b.dataset.track === state.config.trackId);
+      }
+      const targetLaps = state.config.laps ?? DEFAULT_LAPS;
+      for (const b of lapsSelector.querySelectorAll<HTMLButtonElement>('[data-laps]')) {
+        b.classList.toggle('is-active', Number(b.dataset.laps) === targetLaps);
+      }
+      botCountRange.value = String(state.config.botCount);
+      botCountVal.textContent = String(state.config.botCount);
+
+      rosterCount.textContent = String(state.cars.length);
+      rosterList.innerHTML = '';
+      for (const c of state.cars) {
+        const li = document.createElement('li');
+        li.className = 'roster-item';
+        const classShort = c.carClass === 'heavy' ? 'ARMORED' : c.carClass === 'light' ? 'LIGHT' : 'RALLY';
+        const roleTag = c.isBot ? `BOT · ${classShort}` : c.id === state.hostId ? `HOST · ${classShort}` : classShort;
+        const readyHtml = c.isBot
+          ? ''
+          : `<span class="ready-badge${c.ready ? ' ready-badge--on' : ''}">${c.ready ? 'READY' : 'WAITING'}</span>`;
+        li.innerHTML = `<span><span class="car-dot" style="background:${c.color}"></span><strong>${c.name}</strong> <span class="mono-tag">${roleTag}</span></span>${readyHtml}`;
+        rosterList.appendChild(li);
+      }
+    } else if (state.phase === 'finished') {
+      if (pauseDialog.open) pauseDialog.close();
+      sound.updateEngine(0, false, false);
+      const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
+      const winner = sorted[0];
+      const targetLaps = state.config.laps ?? DEFAULT_LAPS;
+      winnerHeading.textContent = winner ? `${winner.name} WINS (${winner.score} PTS)` : 'MATCH OVER';
+      btnRematch.hidden = false;
+      resultsList.innerHTML = '';
+      sorted.forEach((c, idx) => {
+        const li = document.createElement('li');
+        li.className = 'result-row';
+        const completedLaps = Math.min(targetLaps, Math.max(0, c.lap - 1));
+        li.innerHTML = `<span>#${idx + 1} <span class="car-dot" style="background:${c.color}"></span><strong>${c.name}</strong></span><span><strong>${c.score} pts</strong> · ${c.kills} wrecks · ${completedLaps}/${targetLaps}L</span>`;
+        resultsList.appendChild(li);
+      });
+    }
+  }
+
+  function handleStateEvents(state: GameState, newEvents: GameEvent[]): void {
+    const localCar = state.cars.find((c) => c.id === net.playerId);
+
+    for (const ev of newEvents) {
+      renderer.spawnEventEffects(ev);
+
+      const dist = localCar ? Math.hypot(ev.x - localCar.x, ev.y - localCar.y) : 300;
+      const distRatio = Math.min(1, dist / 950);
+
+      if (ev.type === 'explosion' || ev.type === 'wreck') {
+        const proximity = Math.max(0, 1 - dist / 750);
+        addCameraImpulse(
+          camera,
+          (ev.type === 'wreck' ? 14 : 9) * (0.35 + proximity),
+          0.45 * proximity
+        );
+      } else if (ev.type === 'hit' && ev.targetId === net.playerId) {
+        addCameraImpulse(camera, 5.5, 0.2);
+      } else if (ev.type === 'jump' && ev.actorId === net.playerId) {
+        addCameraImpulse(camera, 3.5, 0.25);
+      }
+
+      // Only play distant non-critical sounds lightly
+      if (ev.type === 'mg_fire' && ev.actorId !== net.playerId && dist > 420) {
+        continue;
+      }
+      if (
+        (ev.type === 'checkpoint' || ev.type === 'lap' || ev.type === 'pickup') &&
+        ev.actorId !== net.playerId
+      ) {
+        continue;
+      }
+      sound.playEvent(ev.type, distRatio);
+    }
+
+    if (state.phase === 'countdown') {
+      const n = Math.ceil(state.phaseTimer);
+      countdownBanner.hidden = false;
+      countdownBanner.textContent = n > 0 ? String(n) : 'GO!';
+      if (n !== lastCountdownNum) {
+        lastCountdownNum = n;
+        sound.playCountdown(n <= 0);
+      }
+    } else if (state.phase === 'racing' && state.time > 0 && lastCountdownNum !== 0) {
+      lastCountdownNum = 0;
+      countdownBanner.hidden = false;
+      countdownBanner.textContent = 'GO!';
+      sound.playCountdown(true);
+      setTimeout(() => {
+        countdownBanner.hidden = true;
+      }, 650);
+    } else if (state.phase !== 'racing') {
+      countdownBanner.hidden = true;
+    }
+  }
+
+  function updateHud(state: GameState): void {
+    const localCar = state.cars.find((c) => c.id === net.playerId);
+    if (!localCar) return;
+
+    const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
+    const rank = sorted.findIndex((c) => c.id === localCar.id) + 1;
+
+    const targetLaps = state.config.laps ?? DEFAULT_LAPS;
+    hudRank.textContent = `${rank}/${state.cars.length}`;
+    hudScore.textContent = String(localCar.score);
+    hudTimer.textContent = formatTimer(state.phaseTimer);
+    hudLap.textContent = `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`;
+
+    const hpPct = Math.max(0, Math.min(100, (localCar.hp / localCar.maxHp) * 100));
+    hudHpFill.style.width = `${hpPct}%`;
+    hudHpFill.style.background = hpPct > 50 ? '#32d74b' : hpPct > 25 ? '#ffd60a' : '#ff3b30';
+    hudNitroFill.style.width = `${Math.max(0, Math.min(100, localCar.nitro))}%`;
+
+    const lockProgress = localCar.mgTargetId ? Math.min(1, localCar.mgLockTime / MG_LOCK_DELAY) : 0;
+    hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
+    if (localCar.repairing) {
+      hudMgStatus.textContent = `REPAIRING ${Math.round(hpPct)}%`;
+      hudMgStatus.classList.add('is-repairing');
+    } else if (lockProgress >= 1) {
+      hudMgStatus.textContent = 'AUTO-MG FIRING!';
+      hudMgStatus.classList.add('is-locked');
+    } else if (lockProgress > 0) {
+      hudMgStatus.textContent = `AIM LOCKING ${Math.round(lockProgress * 100)}%`;
+    } else if (hpPct < 58 && localCar.alive) {
+      hudMgStatus.textContent = 'DAMAGED · STOP TO REPAIR';
+      hudMgStatus.classList.add('is-damaged');
+    } else {
+      hudMgStatus.textContent = 'AUTO-MG READY';
+    }
+
+    const fl = weaponLabel(localCar.weapon, localCar.weaponAmmo);
+    fireBtnLabel.textContent = fl.main;
+    fireBtnSub.textContent = fl.sub;
+
+    killFeedEl.innerHTML = '';
+    for (const item of state.killFeed.slice(0, 4)) {
+      const li = document.createElement('li');
+      li.style.borderLeftColor = item.color;
+      li.textContent = item.text;
+      killFeedEl.appendChild(li);
+    }
+  }
+
+  // --- BUTTON HANDLERS ---
+
+  // Primary: Create a shared Race Lobby for friends on local Wi-Fi to join!
+  byId('btn-create-lobby').addEventListener('click', () => {
+    sound.unlock();
+    showError('');
+    if (net.serverAvailable) {
+      net.send({
+        type: 'create_room',
+        name: getDriverName(),
+        color: selectedColor,
+        carClass: selectedClass,
+        trackId: 'amiga_circuit',
+        botCount: 4,
+        laps: DEFAULT_LAPS,
+        isPublic: true,
+      });
+    } else {
+      net.startPhoneHost({
+        name: getDriverName(),
+        color: selectedColor,
+        carClass: selectedClass,
+        config: { trackId: 'amiga_circuit', botCount: 4, laps: DEFAULT_LAPS, isPublic: true },
+        startImmediately: false,
+      });
+    }
+  });
+
+  // Instant Solo / Quick Race: jumps right into 3-2-1 countdown vs bots
+  byId('btn-quick-play').addEventListener('click', () => {
+    sound.unlock();
+    showError('');
+    if (net.serverAvailable) {
+      net.send({
+        type: 'join_quick',
+        name: getDriverName(),
+        color: selectedColor,
+        carClass: selectedClass,
+      });
+    } else {
+      net.startPhoneHost({
+        name: getDriverName(),
+        color: selectedColor,
+        carClass: selectedClass,
+        config: { trackId: 'amiga_circuit', botCount: 5, laps: DEFAULT_LAPS, isPublic: true },
+        startImmediately: true,
+      });
+    }
+  });
+
+  // Join another phone directly over local Wi-Fi (zero desktop / zero online server)
+  byId('btn-phone-join').addEventListener('click', () => {
+    sound.unlock();
+    showError('');
+    openPhoneGuestDialog();
+  });
+
+  byId<HTMLFormElement>('join-code-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    sound.unlock();
+    const code = roomCodeInput.value.trim().toUpperCase();
+    if (!code) {
+      showError('Enter a 4-letter lobby code.');
+      return;
+    }
+    net.send({
+      type: 'join_room',
+      code,
+      name: getDriverName(),
+      color: selectedColor,
+      carClass: selectedClass,
+    });
+  });
+
+  byId('btn-open-lan-qr').addEventListener('click', () => openLanQrDialog());
+
+  // Room Lobby actions
+  for (const b of lobbyClassPicker.querySelectorAll<HTMLButtonElement>('[data-lobby-class]')) {
+    b.addEventListener('click', () => {
+      const carClass = b.dataset.lobbyClass as CarClassId;
+      selectedClass = carClass;
+      localStorage.setItem('supcar_class', carClass);
+      syncClassUI();
+      net.send({ type: 'update_player', carClass });
+    });
+  }
+
+  btnToggleReady.addEventListener('click', () => {
+    sound.unlock();
+    net.send({ type: 'toggle_ready' });
+  });
+
+  byId('btn-copy-lobby-url').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(lobbyJoinUrl.textContent || '');
+      byId('btn-copy-lobby-url').textContent = 'Copied!';
+      setTimeout(() => (byId('btn-copy-lobby-url').textContent = 'Copy Link'), 1500);
+    } catch {
+      // ignore clipboard errors on non-HTTPS LAN IPs
+    }
+  });
+
+  byId('btn-lobby-qr-big').addEventListener('click', () => {
+    openLanQrDialog(net.latestState?.roomCode);
+  });
+
+  for (const b of trackSelector.querySelectorAll<HTMLButtonElement>('[data-track]')) {
+    b.addEventListener('click', () => {
+      const trackId = b.dataset.track as TrackId;
+      net.send({ type: 'update_config', trackId });
+    });
+  }
+
+  for (const b of lapsSelector.querySelectorAll<HTMLButtonElement>('[data-laps]')) {
+    b.addEventListener('click', () => {
+      const laps = Number(b.dataset.laps);
+      net.send({ type: 'update_config', laps });
+    });
+  }
+
+  botCountRange.addEventListener('input', () => {
+    botCountVal.textContent = botCountRange.value;
+    net.send({ type: 'update_config', botCount: Number(botCountRange.value) });
+  });
+
+  btnStartMatch.addEventListener('click', () => {
+    sound.unlock();
+    net.send({ type: 'start_match' });
+  });
+
+  btnLobbyInvite.addEventListener('click', () => {
+    if (net.mode === 'phone_host') {
+      void openPhoneHostInviteDialog();
+    } else {
+      openLanQrDialog(net.latestState?.roomCode);
+    }
+  });
+
+  const leaveToMenu = () => {
+    if (pauseDialog.open) pauseDialog.close();
+    net.leaveSession();
+    syncScreens(null);
+  };
+
+  const openPauseMenu = () => {
+    const st = net.latestState;
+    const canReturnLobby = Boolean(
+      st && (st.hostId === net.playerId || st.config.isPublic || net.mode === 'phone_host')
+    );
+    btnPauseToLobby.hidden = !canReturnLobby;
+    if (!pauseDialog.open) {
+      pauseDialog.showModal();
+    }
+  };
+
+  byId('btn-leave-lobby').addEventListener('click', leaveToMenu);
+  byId('btn-hud-leave').addEventListener('click', openPauseMenu);
+  byId('btn-results-lobby').addEventListener('click', leaveToMenu);
+  byId('btn-results-return-lobby').addEventListener('click', () => {
+    sound.unlock();
+    net.send({ type: 'return_to_lobby' });
+  });
+
+  btnPauseToLobby.addEventListener('click', () => {
+    pauseDialog.close();
+    sound.unlock();
+    net.send({ type: 'return_to_lobby' });
+  });
+  byId('btn-pause-controls').addEventListener('click', () => {
+    pauseDialog.close();
+    controlsDialog.showModal();
+  });
+  byId('btn-pause-quit').addEventListener('click', leaveToMenu);
+
+  btnRematch.addEventListener('click', () => {
+    sound.unlock();
+    renderer.clearEffects();
+    lastCountdownNum = -1;
+    if (net.mode === 'ws' && !net.serverAvailable) {
+      net.startPhoneHost({
+        name: getDriverName(),
+        color: selectedColor,
+        carClass: selectedClass,
+        config: {
+          trackId: net.latestState?.config.trackId ?? 'amiga_circuit',
+          botCount: net.latestState?.config.botCount ?? 5,
+          laps: net.latestState?.config.laps ?? DEFAULT_LAPS,
+          isPublic: true,
+        },
+        startImmediately: true,
+      });
+      return;
+    }
+    net.send({
+      type: 'rematch',
+      name: getDriverName(),
+      color: selectedColor,
+      carClass: selectedClass,
+    });
+  });
+
+  byId('btn-home-controls').addEventListener('click', () => controlsDialog.showModal());
+  byId('btn-hud-controls').addEventListener('click', () => controlsDialog.showModal());
+  byId('btn-hud-mute').addEventListener('click', () => {
+    sound.unlock();
+    const muted = sound.toggleMute();
+    muteIcon.textContent = muted ? 'MUTE' : 'SFX';
+  });
+  byId('btn-hud-invite').addEventListener('click', () => {
+    if (net.mode === 'phone_host') {
+      void openPhoneHostInviteDialog();
+    } else if (net.serverAvailable) {
+      openLanQrDialog(net.latestState?.roomCode);
+    } else {
+      p2pStatus.textContent = 'Start a Phone Host room from the menu to pair more phones.';
+      openPhoneGuestDialog();
+    }
+  });
+
+  // --- DIALOG HELPERS ---
+
+  function openLanQrDialog(roomCode?: string): void {
+    const baseUrl = lanInfo?.primaryUrl || window.location.origin;
+    const fullUrl = roomCode ? `${baseUrl}/?room=${roomCode}` : baseUrl;
+    lanUrlCode.textContent = fullUrl;
+    lanQrBox.innerHTML = renderQrSvg(fullUrl);
+    lanDialog.showModal();
+  }
+
+  byId('btn-copy-lan').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(lanUrlCode.textContent || '');
+      byId('btn-copy-lan').textContent = 'Copied!';
+      setTimeout(() => (byId('btn-copy-lan').textContent = 'Copy'), 1500);
+    } catch {
+      // ignore clipboard errors on non-HTTPS LAN IPs
+    }
+  });
+
+  async function openPhoneHostInviteDialog(): Promise<void> {
+    p2pDialogTitle.textContent = 'Pair Nearby Phone (Host)';
+    p2pHostFlow.hidden = false;
+    p2pGuestFlow.hidden = true;
+    p2pAnswerInput.value = '';
+    p2pStatus.textContent = 'Generating local Wi-Fi invite code...';
+    p2pOfferQr.innerHTML = '';
+    btnScanAnswer.hidden = !isCameraQrScanSupported();
+    p2pDialog.showModal();
+
+    try {
+      currentOfferCode = await net.createPhoneInviteCode();
+      p2pOfferQr.innerHTML = renderQrSvg(currentOfferCode);
+      p2pStatus.textContent = 'Ready! Friend scans this QR or receives the code via Share/AirDrop.';
+    } catch (err) {
+      p2pStatus.textContent = err instanceof Error ? err.message : 'Failed to create invite.';
+    }
+  }
+
+  function openPhoneGuestDialog(): void {
+    p2pDialogTitle.textContent = 'Join Nearby Phone (Guest)';
+    p2pHostFlow.hidden = true;
+    p2pGuestFlow.hidden = false;
+    p2pGuestStep2.hidden = true;
+    p2pOfferInput.value = '';
+    p2pStatus.textContent = '';
+    btnScanOffer.hidden = !isCameraQrScanSupported();
+    p2pDialog.showModal();
+  }
+
+  async function shareOrCopy(text: string, label: string): Promise<void> {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'SUPCAR Wi-Fi Code', text });
+        return;
+      } catch {
+        // user cancelled or unavailable; fall through to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      p2pStatus.textContent = `${label} copied! Send it via AirDrop, Quick Share, or Messages.`;
+    } catch {
+      p2pStatus.textContent = 'Select and copy the code manually, or scan the QR directly.';
+    }
+  }
+
+  byId('btn-share-offer').addEventListener('click', () => void shareOrCopy(currentOfferCode, 'Invite code'));
+  byId('btn-copy-offer').addEventListener('click', () => void shareOrCopy(currentOfferCode, 'Invite code'));
+  byId('btn-share-answer').addEventListener('click', () => void shareOrCopy(currentAnswerCode, 'Reply code'));
+  byId('btn-copy-answer').addEventListener('click', () => void shareOrCopy(currentAnswerCode, 'Reply code'));
+
+  byId('btn-scan-answer').addEventListener('click', () => {
+    hostScannerWrap.hidden = false;
+    void scanner.start(
+      hostScanVideo,
+      (val) => {
+        hostScannerWrap.hidden = true;
+        p2pAnswerInput.value = val;
+        void acceptHostAnswer(val);
+      },
+      (msg) => {
+        hostScannerWrap.hidden = true;
+        p2pStatus.textContent = msg;
+      }
+    );
+  });
+
+  const acceptHostAnswer = async (code: string) => {
+    if (!code.trim()) return;
+    p2pStatus.textContent = 'Linking phone over local Wi-Fi...';
+    try {
+      await net.acceptPhoneAnswerCode(code);
+      p2pStatus.textContent = 'Connecting directly over Wi-Fi...';
+    } catch (err) {
+      p2pStatus.textContent = err instanceof Error ? err.message : 'Invalid reply code.';
+    }
+  };
+
+  byId('btn-accept-answer').addEventListener('click', () => void acceptHostAnswer(p2pAnswerInput.value));
+
+  byId('btn-scan-offer').addEventListener('click', () => {
+    guestScannerWrap.hidden = false;
+    void scanner.start(
+      guestScanVideo,
+      (val) => {
+        guestScannerWrap.hidden = true;
+        p2pOfferInput.value = val;
+        void createGuestAnswer(val);
+      },
+      (msg) => {
+        guestScannerWrap.hidden = true;
+        p2pStatus.textContent = msg;
+      }
+    );
+  });
+
+  const createGuestAnswer = async (inviteCode: string) => {
+    if (!inviteCode.trim()) return;
+    p2pStatus.textContent = 'Preparing local Wi-Fi reply...';
+    try {
+      currentAnswerCode = await net.joinPhoneHost(
+        inviteCode,
+        getDriverName(),
+        selectedColor,
+        selectedClass
+      );
+      p2pAnswerQr.innerHTML = renderQrSvg(currentAnswerCode);
+      p2pGuestStep2.hidden = false;
+      p2pStatus.textContent = 'Show this QR to the Host Phone (or tap Share) to complete pairing.';
+    } catch (err) {
+      p2pStatus.textContent = err instanceof Error ? err.message : 'Invalid invite code.';
+    }
+  };
+
+  byId('btn-create-answer').addEventListener('click', () => void createGuestAnswer(p2pOfferInput.value));
+
+  // --- MAIN 60FPS+ RENDER & INPUT LOOP ---
+  let lastFrameMs = performance.now();
+  let lastInputSentMs = 0;
+
+  const tickFrame = (nowMs: number) => {
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+    lastFrameMs = nowMs;
+
+    renderer.resize();
+
+    const activeState = net.latestState;
+    const isRacing = activeState?.phase === 'racing';
+
+    if (activeState && (isRacing || activeState.phase === 'countdown')) {
+      const currentCar =
+        net.predictedCar ?? activeState.cars.find((c) => c.id === net.playerId);
+      const playerInput = input.poll(isRacing, currentCar?.angle ?? 0, dt);
+      net.predictLocalStep(playerInput, dt);
+
+      // Send input at 60Hz to phone host or ~30Hz over WS/P2P
+      const sendInterval = net.mode === 'phone_host' ? 0 : 32;
+      if (nowMs - lastInputSentMs >= sendInterval) {
+        lastInputSentMs = nowMs;
+        net.send({ type: 'input', input: playerInput });
+      }
+    }
+
+    // Update anchored Direct Stick puck & tilt gauge visual feedback
+    if (input.mode === 'direct') {
+      const px = input.touchVisual.dx * 38;
+      const py = input.touchVisual.dy * 38;
+      touchStickKnob.style.transform = `translate(calc(-50% + ${px}px), calc(-50% + ${py}px))`;
+    }
+
+    if (input.mode === 'tilt') {
+      const pct = 50 + input.touchVisual.tiltNormalized * 46;
+      tiltIndicator.style.left = `${pct}%`;
+    }
+
+    const renderState = net.getInterpolatedState(nowMs);
+    const focusCar = renderState?.cars.find((c) => c.id === net.playerId);
+
+    if (renderState) {
+      updateDynamicCamera(camera, renderState, focusCar, renderer.width, renderer.height, dt);
+      sound.updateEngine(
+        focusCar?.speed ?? 0,
+        Boolean(focusCar?.boosting),
+        renderState.phase === 'racing' && Boolean(focusCar?.alive)
+      );
+    } else {
+      // Animated overhead sweep on home menu background
+      const t = nowMs * 0.00025;
+      camera.x = 1600 + Math.cos(t) * 320;
+      camera.y = 1100 + Math.sin(t * 1.3) * 200;
+      camera.zoom = Math.min(renderer.width, renderer.height) / 1450;
+    }
+
+    renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001);
+    requestAnimationFrame(tickFrame);
+  };
+
+  requestAnimationFrame(tickFrame);
+}
+
+bootstrap();
