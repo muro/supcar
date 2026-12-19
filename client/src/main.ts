@@ -61,9 +61,16 @@ function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: st
 function bootstrap(): void {
   installDialogLightDismissFallback();
 
-  // Register offline PWA service worker when supported (enables phone-only play offline)
+  // Register offline PWA service worker in production; unregister in dev so live reload is never cached
   if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    if (import.meta.env.PROD) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    } else {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => regs.forEach((r) => r.unregister()))
+        .catch(() => {});
+    }
   }
 
   const canvas = byId<HTMLCanvasElement>('game-canvas');

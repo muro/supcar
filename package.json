@@ -9,7 +9,7 @@
     "client"
   ],
   "scripts": {
-    "dev": "npm run build -w @supcar/shared && concurrently -n server,client -c cyan,magenta \"npm run dev -w @supcar/server\" \"npm run dev -w @supcar/client\"",
+    "dev": "npm run build -w @supcar/shared && concurrently -n shared,server,client -c yellow,cyan,magenta \"npm run dev -w @supcar/shared\" \"npm run dev -w @supcar/server\" \"npm run dev -w @supcar/client\"",
     "build": "npm run build -w @supcar/shared && npm run build -w @supcar/server && npm run build -w @supcar/client",
     "start": "node server/dist/index.js",
     "typecheck": "npm run build -w @supcar/shared && npm run typecheck -w @supcar/server && npm run typecheck -w @supcar/client",
