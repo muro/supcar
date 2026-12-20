@@ -88,6 +88,8 @@ export class PairRoom {
 
   webSocketClose(socket) {
     const [id] = this.ctx.getTags(socket);
+    // A hibernating socket can still be CLOSING until we acknowledge the peer.
+    socket.close(1000);
     if (id === 'host') {
       for (const peer of this.ctx.getWebSockets()) {
         if (peer !== socket) peer.close(4001, 'Lobby closed');
@@ -95,7 +97,6 @@ export class PairRoom {
     } else {
       send(this.active('host'), { type: 'left', id });
     }
-    if (socket.readyState < 2) socket.close(1000);
   }
 
   webSocketError(socket) {

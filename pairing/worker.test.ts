@@ -54,6 +54,20 @@ describe('short phone codes', () => {
     expect(host.close).not.toHaveBeenCalled();
   });
 
+  it('acknowledges a closing connection so the race can continue without pairing sockets', () => {
+    const { host, guests, room } = lobby();
+    const guest = guests[0];
+    guest.readyState = 2;
+    room.webSocketClose(guest);
+    expect(guest.close).toHaveBeenCalledWith(1000);
+    expect(host.send).toHaveBeenCalledWith(JSON.stringify({ type: 'left', id: guest.tag }));
+    expect(host.close).not.toHaveBeenCalled();
+    host.readyState = 2;
+    room.webSocketClose(host);
+    expect(host.close).toHaveBeenCalledWith(1000);
+    expect(guests[1].close).toHaveBeenCalledWith(4001, 'Lobby closed');
+  });
+
   it('rejects unexpected traffic and closes the pairing connections on expiry', () => {
     const { host, guests, room } = lobby();
     room.webSocketMessage(guests[0], JSON.stringify({ type: 'answer', signal: 'SC1.beforeOffer' }));
