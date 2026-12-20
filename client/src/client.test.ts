@@ -1,10 +1,48 @@
 import { describe, expect, it } from 'vitest';
 import { createCarState, createInitialGameState, createSimContext, TRACKS } from '@supcar/shared';
-import { addCameraImpulse, createCamera, updateDynamicCamera } from './camera.js';
+import { addCameraImpulse, cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
+import { RaceResolution } from './resolution.js';
 import { generateQrMatrix, renderQrSvg } from './qr.js';
 import { packSdpSignal, unpackSdpSignal } from './p2p.js';
 
 describe('SUPCAR client systems', () => {
+  it('keeps all four screen corners inside the world bounds during camera shake and tilt', () => {
+    const camera = { ...createCamera(640, 420), zoom: 0.64, shakeX: -24, shakeY: 14, tiltRad: 0.075 };
+    const bounds = cameraBounds(camera, 390, 844);
+    const c = Math.cos(camera.tiltRad);
+    const s = Math.sin(camera.tiltRad);
+    for (const x of [-195, 195]) {
+      for (const y of [-422, 422]) {
+        const dx = (x - camera.shakeX) / camera.zoom;
+        const dy = (y - camera.shakeY) / camera.zoom;
+        const wx = camera.x + dx * c + dy * s;
+        const wy = camera.y - dx * s + dy * c;
+        expect(wx).toBeGreaterThan(bounds.left);
+        expect(wx).toBeLessThan(bounds.right);
+        expect(wy).toBeGreaterThan(bounds.top);
+        expect(wy).toBeLessThan(bounds.bottom);
+      }
+    }
+  });
+
+  it('keeps full detail during smooth racing and isolated stalls', () => {
+    const resolution = new RaceResolution();
+    for (let frame = 0; frame < 180; frame++) {
+      expect(resolution.sample(2, frame === 5 ? 2 : 1 / 60)).toBe(2);
+    }
+    expect(resolution.sample(1, 1 / 60)).toBe(1);
+  });
+
+  it('reduces high-density rendering after sustained slow frames and resets for the next race', () => {
+    const resolution = new RaceResolution();
+    for (let i = 0; i < 30; i++) resolution.sample(2, 1 / 30);
+    expect(resolution.sample(2, 1 / 60)).toBe(1.5);
+    for (let i = 0; i < 120; i++) resolution.sample(2, 1 / 30);
+    expect(resolution.sample(2, 1 / 60)).toBe(1);
+    resolution.reset();
+    expect(resolution.sample(2, 1 / 60)).toBe(2);
+  });
+
   it('zooms out dynamically at high speed and during nearby combat', () => {
     const ctx = createSimContext(7);
     const state = createInitialGameState(

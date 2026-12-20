@@ -72,6 +72,11 @@ function installDialogLightDismissFallback(): void {
   }
 }
 
+// Snapshots can arrive at 60 Hz on the host. Avoid replacing unchanged text nodes.
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function formatTimer(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
   const m = Math.floor(s / 60);
@@ -692,7 +697,7 @@ function bootstrap(): void {
       if (state.phase !== lastRenderedPhase || state.phase === 'lobby') {
         syncScreens(state);
       }
-      updateHud(state);
+      if (!hudOverlay.hidden) updateHud(state);
     },
     onError: (message) => {
       showError(message);
@@ -1043,42 +1048,42 @@ function bootstrap(): void {
     const rank = sorted.findIndex((c) => c.id === localCar.id) + 1;
 
     const targetLaps = state.config.laps ?? DEFAULT_LAPS;
-    hudRank.textContent = `${rank}/${state.cars.length}`;
-    hudScore.textContent = String(localCar.score);
-    hudTimer.textContent = formatTimer(state.phaseTimer);
+    setText(hudRank, `${rank}/${state.cars.length}`);
+    setText(hudScore, String(localCar.score));
+    setText(hudTimer, formatTimer(state.phaseTimer));
 
     if (state.config.mode === 'race') {
-      hudLapLabel.textContent = 'LAP';
-      hudLap.textContent = `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`;
+      setText(hudLapLabel, 'LAP');
+      setText(hudLap, `${Math.min(localCar.lap, targetLaps)}/${targetLaps}`);
     } else if (state.config.mode === 'leash') {
-      hudLapLabel.textContent = 'WINS';
-      hudLap.textContent = localCar.eliminated ? 'OUT' : `${localCar.roundWins}/4`;
+      setText(hudLapLabel, 'WINS');
+      setText(hudLap, localCar.eliminated ? 'OUT' : `${localCar.roundWins}/4`);
     } else if (state.config.mode === 'boss_raid') {
-      hudLapLabel.textContent = 'BOSS';
-      hudLap.textContent = `PH ${state.boss?.phase ?? 1}`;
+      setText(hudLapLabel, 'BOSS');
+      setText(hudLap, `PH ${state.boss?.phase ?? 1}`);
     } else if (state.config.mode === 'sumo') {
-      hudLapLabel.textContent = 'RND';
-      hudLap.textContent = `${state.arenaRound}/4`;
+      setText(hudLapLabel, 'RND');
+      setText(hudLap, `${state.arenaRound}/4`);
     } else if (state.config.mode === 'bomb_tag') {
-      hudLapLabel.textContent = 'BOMB';
-      hudLap.textContent = `${Math.ceil(state.bombTimer)}s`;
+      setText(hudLapLabel, 'BOMB');
+      setText(hudLap, `${Math.ceil(state.bombTimer)}s`);
     } else {
-      hudLapLabel.textContent = 'MODE';
-      hudLap.textContent = localCar.hasCrown ? '👑 YOU' : 'CROWN';
+      setText(hudLapLabel, 'MODE');
+      setText(hudLap, localCar.hasCrown ? '👑 YOU' : 'CROWN');
     }
 
     // Boss Raid top HP bar
     if (state.config.mode === 'boss_raid' && state.boss?.alive) {
       bossHudBar.hidden = false;
       const pct = Math.max(0, Math.round((state.boss.hp / Math.max(1, state.boss.maxHp)) * 100));
-      bossHudTitle.textContent = `WAR RIG · PHASE ${state.boss.phase} · LAP ${state.boss.lapsDone + 1}/${state.boss.maxLaps}`;
-      bossHudHp.textContent = `${pct}%`;
+      setText(bossHudTitle, `WAR RIG · PHASE ${state.boss.phase} · LAP ${state.boss.lapsDone + 1}/${state.boss.maxLaps}`);
+      setText(bossHudHp, `${pct}%`);
       bossHudFill.style.width = `${pct}%`;
     } else {
       bossHudBar.hidden = true;
     }
 
-    hudHpLabel.textContent = state.config.mode === 'sumo' ? 'DMG %' : 'HULL';
+    setText(hudHpLabel, state.config.mode === 'sumo' ? 'DMG %' : 'HULL');
     const hpPct =
       state.config.mode === 'sumo'
         ? Math.min(100, (localCar.knockbackPct / 250) * 100)
@@ -1100,55 +1105,57 @@ function bootstrap(): void {
     hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
     if (localCar.launchVz > 0 && localCar.nitro >= RECOVERY_NITRO_COST) {
       const button = input.gamepadName || !touchControlsEl.hidden ? 'NITRO' : 'SHIFT';
-      hudMgStatus.textContent = `TAP ${button} TO RECOVER`;
+      setText(hudMgStatus, `TAP ${button} TO RECOVER`);
       hudMgStatus.classList.add('is-locked');
     } else if (localCar.incomingMissileDist > 0) {
-      hudMgStatus.textContent = 'MISSILE! TAP NITRO -> FLARE!';
+      setText(hudMgStatus, 'MISSILE! TAP NITRO -> FLARE!');
       hudMgStatus.classList.add('is-locked');
     } else if (localCar.repairing) {
-      hudMgStatus.textContent = localCar.inRepairBay
+      setText(hudMgStatus, localCar.inRepairBay
         ? `PIT BAY REPAIR ${Math.round(hpPct)}%`
-        : `REPAIRING ${Math.round(hpPct)}%`;
+        : `REPAIRING ${Math.round(hpPct)}%`);
       hudMgStatus.classList.add('is-repairing');
     } else if (localCar.supersonic) {
-      hudMgStatus.textContent = 'SUPERSONIC DEMO ARMED!';
+      setText(hudMgStatus, 'SUPERSONIC DEMO ARMED!');
       hudMgStatus.classList.add('is-locked');
     } else if (localCar.slingshotTimer > 0) {
-      hudMgStatus.textContent = 'SLINGSHOT TURBO!';
+      setText(hudMgStatus, 'SLINGSHOT TURBO!');
       hudMgStatus.classList.add('is-repairing');
     } else if (lockProgress >= 1) {
-      hudMgStatus.textContent = 'AUTO-MG FIRING!';
+      setText(hudMgStatus, 'AUTO-MG FIRING!');
       hudMgStatus.classList.add('is-locked');
     } else if (lockProgress > 0) {
-      hudMgStatus.textContent = `AIM LOCKING ${Math.round(lockProgress * 100)}%`;
+      setText(hudMgStatus, `AIM LOCKING ${Math.round(lockProgress * 100)}%`);
     } else if (state.suddenDeath) {
-      hudMgStatus.textContent = '1-HP SUDDEN DEATH!';
+      setText(hudMgStatus, '1-HP SUDDEN DEATH!');
       hudMgStatus.classList.add('is-locked');
     } else if (state.overdriveActive) {
-      hudMgStatus.textContent = 'OVERDRIVE · 2X BOUNTY';
+      setText(hudMgStatus, 'OVERDRIVE · 2X BOUNTY');
       hudMgStatus.classList.add('is-damaged');
     } else if (hpPct < 58 && localCar.alive && state.config.mode !== 'sumo') {
-      hudMgStatus.textContent = 'DAMAGED · STOP TO REPAIR';
+      setText(hudMgStatus, 'DAMAGED · STOP TO REPAIR');
       hudMgStatus.classList.add('is-damaged');
     } else {
-      hudMgStatus.textContent = state.weather === 'rain' ? 'RAIN · WATCH PUDDLES' : 'AUTO-MG READY';
+      setText(hudMgStatus, state.weather === 'rain' ? 'RAIN · WATCH PUDDLES' : 'AUTO-MG READY');
     }
 
     const fl = weaponLabel(localCar.weapon, localCar.weaponAmmo);
-    fireBtnLabel.textContent = fl.main;
-    fireBtnSub.textContent = fl.sub;
+    setText(fireBtnLabel, fl.main);
+    setText(fireBtnSub, fl.sub);
     // The touch fire button already shows the equipped item and ammo.
     hudWeapon.hidden = !touchControlsEl.hidden || !localCar.weapon || !localCar.alive;
     if (!hudWeapon.hidden) {
-      hudWeapon.textContent = `${fl.main}  ·  ${input.gamepadName ? 'A' : 'SPACE'} TO FIRE`;
+      setText(hudWeapon, `${fl.main}  ·  ${input.gamepadName ? 'A' : 'SPACE'} TO FIRE`);
     }
 
-    killFeedEl.innerHTML = '';
-    for (const item of state.killFeed.slice(0, 4)) {
-      const li = document.createElement('li');
+    const count = Math.min(4, state.killFeed.length);
+    while (killFeedEl.childElementCount > count) killFeedEl.lastElementChild!.remove();
+    for (let i = 0; i < count; i++) {
+      const item = state.killFeed[i];
+      const li = (killFeedEl.children.item(i) as HTMLLIElement | null)
+        ?? killFeedEl.appendChild(document.createElement('li'));
+      setText(li, item.text);
       li.style.borderLeftColor = item.color;
-      li.textContent = item.text;
-      killFeedEl.appendChild(li);
     }
   }
 
@@ -1565,17 +1572,31 @@ function bootstrap(): void {
   // --- MAIN 60FPS+ RENDER & INPUT LOOP ---
   let lastFrameMs = performance.now();
   let lastInputSentMs = 0;
+  let lastBackdropMs = 0;
 
   const tickFrame = (nowMs: number) => {
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
 
-    renderer.resize();
-
     const activeState = net.latestState;
-    const isRacing = activeState?.phase === 'racing';
+    if (!activeState) {
+      studio?.show(selectedClass, selectedColor, dt);
+      requestAnimationFrame(tickFrame);
+      return;
+    }
+    const isRacing = activeState.phase === 'racing';
+    const playing = isRacing || activeState.phase === 'countdown';
+    if (!playing) {
+      // The lobby and results panels only need a slowly moving backdrop.
+      if (nowMs - lastBackdropMs < 100) {
+        requestAnimationFrame(tickFrame);
+        return;
+      }
+      lastBackdropMs = nowMs;
+    }
+    renderer.resize(playing ? dt : 0);
 
-    if (activeState && (isRacing || activeState.phase === 'countdown')) {
+    if (playing) {
       const currentCar =
         net.predictedCar ?? activeState.cars.find((c) => c.id === net.playerId);
       const playerInput = input.poll(isRacing, currentCar?.angle ?? 0, dt);
@@ -1590,13 +1611,13 @@ function bootstrap(): void {
     }
 
     // Update anchored Direct Stick puck & tilt gauge visual feedback
-    if (input.mode === 'direct') {
+    if (!touchControlsEl.hidden && input.mode === 'direct') {
       const px = input.touchVisual.dx * 38;
       const py = input.touchVisual.dy * 38;
       touchStickKnob.style.transform = `translate(calc(-50% + ${px}px), calc(-50% + ${py}px))`;
     }
 
-    if (input.mode === 'tilt') {
+    if (!touchControlsEl.hidden && input.mode === 'tilt') {
       const pct = 50 + input.touchVisual.tiltNormalized * 46;
       tiltIndicator.style.left = `${pct}%`;
     }
@@ -1638,9 +1659,6 @@ function bootstrap(): void {
         sound.music.stop();
       }
       renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001, undefined, feel);
-    } else {
-      sound.music.stop();
-      studio?.show(selectedClass, selectedColor, dt);
     }
     requestAnimationFrame(tickFrame);
   };

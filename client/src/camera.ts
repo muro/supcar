@@ -11,6 +11,18 @@ export interface CameraState {
   tiltRad: number;
 }
 
+// Conservative world bounds including camera roll and shake. Keep these in world
+// units so the same bounds work at any display resolution.
+export function cameraBounds(cam: CameraState, width: number, height: number) {
+  const cos = Math.abs(Math.cos(cam.tiltRad));
+  const sin = Math.abs(Math.sin(cam.tiltRad));
+  const w = width / 2 + Math.abs(cam.shakeX);
+  const h = height / 2 + Math.abs(cam.shakeY);
+  const x = (w * cos + h * sin + 1) / cam.zoom;
+  const y = (h * cos + w * sin + 1) / cam.zoom;
+  return { left: cam.x - x, right: cam.x + x, top: cam.y - y, bottom: cam.y + y };
+}
+
 export function createCamera(x = 1600, y = 1100): CameraState {
   return {
     x,

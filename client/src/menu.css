@@ -429,7 +429,7 @@
     transform: none;
     inline-size: 8.6rem;
   }
-  .toybox .kill-feed { margin-top: 5.4rem }
+  .toybox .kill-feed { margin-top: 8rem }
   .toybox .countdown-banner { top: 17% }
   .toybox .meter-label, .toybox .mg-status { font-size: 0.76rem }
 }

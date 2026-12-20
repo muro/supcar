@@ -24,8 +24,9 @@ import {
   TrackDefinition,
   TrackId,
 } from '@supcar/shared';
-import { CameraState } from './camera.js';
+import { cameraBounds, CameraState } from './camera.js';
 import { GameFeelEngine } from './feel.js';
+import { RaceResolution } from './resolution.js';
 import {
   StyleTextureBank,
   VISUAL_STYLES,
@@ -74,7 +75,9 @@ const FLAME_PALETTE: Record<FlameColorId, [string, string]> = {
 export class GameRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private trackCache = new Map<string, HTMLCanvasElement>();
+  private readonly resolution = new RaceResolution();
+  private sizeChanged = true;
+  private trackCache?: { id: TrackId; canvas: HTMLCanvasElement };
   private scorchCanvas: HTMLCanvasElement | null = null;
   private scorchCtx: CanvasRenderingContext2D | null = null;
   private scorchTrackId: TrackId | null = null;
@@ -94,14 +97,10 @@ export class GameRenderer {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D Canvas context unavailable');
     this.ctx = ctx;
+    new ResizeObserver(() => { this.sizeChanged = true; }).observe(canvas);
     this.styleId = initialStyle;
     this.textureBank = new StyleTextureBank((loadedStyle) => {
-      // Rebuild cached track canvases for this style once Nano Banana textures finish loading
-      for (const key of Array.from(this.trackCache.keys())) {
-        if (key.endsWith(`:${loadedStyle}`)) {
-          this.trackCache.delete(key);
-        }
-      }
+      if (loadedStyle === this.styleId) this.trackCache = undefined;
     });
     this.textureBank.getTextures(initialStyle);
   }
@@ -109,6 +108,7 @@ export class GameRenderer {
   setStyle(styleId: VisualStyleId): void {
     if (this.styleId === styleId) return;
     this.styleId = styleId;
+    this.trackCache = undefined;
     this.textureBank.getTextures(styleId);
   }
 
@@ -161,21 +161,26 @@ export class GameRenderer {
     return c;
   }
 
-  resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = this.canvas.getBoundingClientRect();
-    this.width = Math.max(1, rect.width);
-    this.height = Math.max(1, rect.height);
+  resize(dt: number): void {
+    if (this.sizeChanged) {
+      const rect = this.canvas.getBoundingClientRect();
+      this.width = Math.max(1, rect.width);
+      this.height = Math.max(1, rect.height);
+      this.sizeChanged = false;
+      this.resolution.reset();
+    }
+    const dpr = this.resolution.sample(window.devicePixelRatio || 1, dt);
     const targetW = Math.round(this.width * dpr);
     const targetH = Math.round(this.height * dpr);
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
     }
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.ctx.setTransform(targetW / this.width, 0, 0, targetH / this.height, 0, 0);
   }
 
   clearEffects(): void {
+    this.resolution.reset();
     this.particles = [];
     this.popups = [];
     this.skids = [];
@@ -372,8 +377,16 @@ export class GameRenderer {
 
     this.ensureScorchCanvas(track);
 
-    ctx.fillStyle = pal.groundFallback;
-    ctx.fillRect(0, 0, this.width, this.height);
+    const view = cameraBounds(cam, this.width, this.height);
+    const inView = (x: number, y: number, margin: number) =>
+      x >= view.left - margin && x <= view.right + margin &&
+      y >= view.top - margin && y <= view.bottom + margin;
+    const atEdge = view.left < 0 || view.top < 0 ||
+      view.right > track.worldWidth || view.bottom > track.worldHeight;
+    if (atEdge) {
+      ctx.fillStyle = pal.groundFallback;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
 
     ctx.save();
     ctx.translate(this.width * 0.5 + cam.shakeX, this.height * 0.5 + cam.shakeY);
@@ -383,13 +396,19 @@ export class GameRenderer {
 
     // 1. Pre-rendered style-skinned track canvas (with Nano Banana textures, scenery, river, shortcuts, Karussell!)
     const trackCanvas = this.getTrackCanvas(track);
-    if (this.styleId === 'toybox') {
-      // Extend the tabletop past the limits of the circuit when the camera pulls back.
+    if (atEdge && this.styleId === 'toybox') {
+      // A large repeating pattern can force the whole race canvas into software
+      // rendering. Draw only visible tiles that extend beyond the opaque track.
       const ground = this.textureBank.getTextures('toybox').ground;
-      const pattern = ground && ctx.createPattern(ground, 'repeat');
-      if (pattern) {
-        ctx.fillStyle = pattern;
-        ctx.fillRect(cam.x - 3000, cam.y - 3000, 6000, 6000);
+      if (ground) {
+        const w = ground.naturalWidth, h = ground.naturalHeight;
+        for (let y = Math.floor(view.top / h) * h; y < view.bottom; y += h) {
+          for (let x = Math.floor(view.left / w) * w; x < view.right; x += w) {
+            if (x < 0 || y < 0 || x + w > track.worldWidth || y + h > track.worldHeight) {
+              ctx.drawImage(ground, x, y);
+            }
+          }
+        }
       }
     }
     ctx.drawImage(trackCanvas, 0, 0);
@@ -490,12 +509,12 @@ export class GameRenderer {
 
       // 4b. Destructible Track Props (Fuel Barrels, Hydrants, Shortcut Barriers)
       for (const prop of state.props ?? []) {
-        if (prop.active) this.drawProp(ctx, prop, nowSec);
+        if (prop.active && inView(prop.x, prop.y, 120)) this.drawProp(ctx, prop, nowSec);
       }
 
       // 5. Track & Wreck Debris
       for (const d of state.debris ?? []) {
-        if (!d.active) continue;
+        if (!d.active || !inView(d.x, d.y, d.radius + 16)) continue;
         ctx.save();
         ctx.translate(d.x, d.y);
         ctx.rotate(d.angle);
@@ -532,7 +551,7 @@ export class GameRenderer {
 
       // 5b. Pickups & Loose Crown
       for (const p of state.pickups) {
-        if (p.active) this.drawPickup(ctx, p, nowSec);
+        if (p.active && inView(p.x, p.y, 52)) this.drawPickup(ctx, p, nowSec);
       }
       if (state.crown && !state.crown.carrierId) {
         this.drawLooseCrown(ctx, state.crown.x, state.crown.y, nowSec);
@@ -545,6 +564,7 @@ export class GameRenderer {
 
       // 6. Mines
       for (const mine of state.mines) {
+        if (!inView(mine.x, mine.y, 24)) continue;
         const armed = mine.armTimer <= 0;
         const pulse = armed ? 0.55 + 0.45 * Math.sin(nowSec * 14) : 0.25;
         ctx.save();
@@ -604,13 +624,9 @@ export class GameRenderer {
       }
 
       // 8. Cars (sorted by jump height z!)
-      if (this.styleId === 'toybox') {
-        const margin = 120;
-        this.studio?.prepareRace(state.cars, car =>
-          Math.abs(car.x - cam.x) * cam.zoom < this.width / 2 + margin &&
-          Math.abs(car.y - cam.y) * cam.zoom < this.height / 2 + margin);
-      }
-      const sortedCars = [...state.cars].sort((a, b) => a.z - b.z);
+      const visible = (car: CarState) => inView(car.x, car.y, 128 + car.z);
+      if (this.styleId === 'toybox') this.studio?.prepareRace(state.cars, visible);
+      const sortedCars = state.cars.filter(visible).sort((a, b) => a.z - b.z);
       for (const car of sortedCars) {
         const isLocal = car.id === localPlayerId;
         const isBounty = state.bountyCarId === car.id;
@@ -782,9 +798,8 @@ export class GameRenderer {
   }
 
   private getTrackCanvas(track: TrackDefinition): HTMLCanvasElement {
-    const cacheKey = `${track.id}:${this.styleId}`;
-    const cached = this.trackCache.get(cacheKey);
-    if (cached) return cached;
+    // A single 3400 × 2400 track uses 31 MiB. Release it when switching tracks.
+    if (this.trackCache?.id === track.id) return this.trackCache.canvas;
 
     const spec = this.styleSpec;
     const pal = spec.palette;
@@ -982,7 +997,7 @@ export class GameRenderer {
       c.fill();
       c.stroke();
 
-      this.trackCache.set(cacheKey, off);
+      this.trackCache = { id: track.id, canvas: off };
       return off;
     }
 
@@ -1287,7 +1302,7 @@ export class GameRenderer {
     }
     c.restore();
 
-    this.trackCache.set(cacheKey, off);
+    this.trackCache = { id: track.id, canvas: off };
     return off;
   }
 
