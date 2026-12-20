@@ -446,6 +446,59 @@ describe('SUPCAR shared simulation', () => {
     expect(evaluateDrawbridge(db, db.warningSec + 2.0).gapDeadly).toBe(true);
   });
 
+  function sideStrike(hp: number, mode: GameModeId = 'race') {
+    const f = makeRaceState('amiga_circuit', mode);
+    Object.assign(f.p1, { carClass: 'bike', x: 1200, y: 400, angle: 0 });
+    Object.assign(f.p2, { x: 1200, y: 442, angle: 0, hp, nitro: 60 });
+    runTicks(f, 1);
+    return f;
+  }
+
+  it('launches weakened racers farther on hard hits, then lands them wheels down', () => {
+    const fresh = sideStrike(100);
+    const damaged = sideStrike(88);
+    const critical = sideStrike(42);
+    expect(fresh.p2.launchVz).toBe(0);
+    expect(damaged.p2.hp).toBe(60);
+    expect(damaged.p2.launchVz).toBeGreaterThan(0);
+    expect(critical.p2.launchVz).toBeGreaterThan(damaged.p2.launchVz);
+    expect(critical.p2.vy).toBeGreaterThan(damaged.p2.vy);
+    expect(critical.state.events.filter(e => e.type === 'launch')).toHaveLength(1);
+    critical.state.cars = [critical.p2];
+    runTicks(critical, 45);
+    expect(critical.p2.z).toBe(0);
+    expect(critical.p2.launchVz).toBe(0);
+  });
+
+  it('allows a fresh nitro tap during a launch to cancel sideways motion and lower the nose', () => {
+    const f = sideStrike(78);
+    const { p2, state, ctx } = f;
+    runTicks(f, 4);
+    const nitro = p2.nitro;
+    const tap = new Map([[p2.id, drive({ boost: true })]]);
+    stepSimulation(state, tap, ctx);
+    expect(p2.launchVz).toBe(0);
+    expect(p2.vx).toBeGreaterThan(200);
+    expect(p2.vy).toBeCloseTo(0);
+    expect(p2.vz).toBeLessThan(0);
+    expect(nitro - p2.nitro).toBeCloseTo(14 + 34 * DT);
+    stepSimulation(state, tap, ctx);
+    expect(state.events.filter(e => e.type === 'recovery')).toHaveLength(1);
+  });
+
+  it('keeps held boost, insufficient nitro, normal jumps and other modes out of recovery', () => {
+    for (const conditions of [{ boostHeld: true }, { nitro: 13 }, { launchVz: 0, z: 10, vz: 180 }]) {
+      const { state, ctx, p2 } = sideStrike(70);
+      Object.assign(p2, conditions);
+      stepSimulation(state, new Map([[p2.id, drive({ boost: true })]]), ctx);
+      expect(state.events.some(e => e.type === 'recovery')).toBe(false);
+      expect(p2.vz).toBeGreaterThan(0);
+    }
+    expect(sideStrike(70, 'leash').p2.launchVz).toBe(0);
+    expect(sideStrike(70, 'sumo').p2.launchVz).toBe(0);
+    expect(sideStrike(25).p2.launchVz).toBe(0);
+  });
+
   it('supports Slasher Bike melee cleave, Ben-Hur Chariot wheel scythes, elemental combos, caltrops, ripsaw & flare dodge', () => {
     const { state, ctx, p1, p2 } = makeRaceState();
 

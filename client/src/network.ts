@@ -58,9 +58,9 @@ export class NetworkClient {
       return;
     }
     try {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws`;
-      const ws = new WebSocket(url);
+      const wsUrl = new URL('ws', window.location.href);
+      wsUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(wsUrl.href);
       this.ws = ws;
 
       ws.addEventListener('open', () => {
@@ -245,7 +245,7 @@ export class NetworkClient {
   async fetchLanInfo(): Promise<LanInfo | null> {
     if (!this.serverAvailable) return null;
     try {
-      const res = await fetch('/api/lan-info', { cache: 'no-store' });
+      const res = await fetch('./api/lan-info', { cache: 'no-store' });
       if (!res.ok) return null;
       return (await res.json()) as LanInfo;
     } catch {
@@ -411,7 +411,10 @@ export class NetworkClient {
         this.callbacks.onRoomJoined(msg.roomCode, msg.state, source);
         break;
       case 'state':
-        this.handleStateSnapshot(msg.state);
+        // A snapshot can still be in flight after leaving. Only room_joined opens a session.
+        if (source === this.mode && msg.state.roomCode === this.latestState?.roomCode) {
+          this.handleStateSnapshot(msg.state);
+        }
         break;
       case 'pong':
         this.pingMs = Math.round(performance.now() - msg.t);
@@ -454,7 +457,7 @@ export class NetworkClient {
         }
 
         const err = Math.hypot(replayed.x - this.predictedCar.x, replayed.y - this.predictedCar.y);
-        if (err > 120) {
+        if (err > 120 || replayed.launchVz !== this.predictedCar.launchVz) {
           this.predictedCar = replayed;
         } else {
           // Gently close any tiny residual difference without fighting active steering

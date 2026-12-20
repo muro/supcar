@@ -38,6 +38,7 @@ import {
   FLAK_RANGE,
   FLARE_DODGE_WINDOW_DIST,
   FLARE_NITRO_COST,
+  RECOVERY_NITRO_COST,
   GameEvent,
   GameEventType,
   GameState,
@@ -336,6 +337,7 @@ export function createCarState(opts: {
     speed: 0,
     z: 0,
     vz: 0,
+    launchVz: 0,
 
     hp: spec.maxHp,
     maxHp: spec.maxHp,
@@ -871,8 +873,21 @@ function applyDamage(
   }
 
   victim.hp = Math.max(0, victim.hp - scaledDamage);
-  victim.vx += knockVx / spec.mass;
-  victim.vy += knockVy / spec.mass;
+  // Hard hits on weakened racers send them airborne. Keep ordinary gunfire,
+  // self-damage and ramp jumps out of this, and never chain launches mid-flight.
+  let impulse = 1 / spec.mass;
+  if (state.config.mode === 'race' && victim.hp > 0 && victim.hp <= victim.maxHp * 0.6 &&
+      victim.z === 0 && attackerId && attackerId !== victim.id &&
+      Math.hypot(knockVx, knockVy) >= (isRam ? 115 : 180) && findCar(state, attackerId)) {
+    const damageRatio = 1 - victim.hp / victim.maxHp;
+    impulse *= 1 + damageRatio * 0.58;
+    victim.launchVz = clamp((115 + 72 * damageRatio) / Math.sqrt(spec.mass), 130, 190);
+    victim.vz = victim.launchVz;
+    victim.z = 2;
+    pushEvent(state, ctx, 'launch', victim.x, victim.y, { actorId: attackerId, targetId: victim.id });
+  }
+  victim.vx += knockVx * impulse;
+  victim.vy += knockVy * impulse;
   victim.repairBlockTimer = FIELD_REPAIR_DAMAGE_PAUSE;
   victim.repairing = false;
   victim.stillTimer = 0;
@@ -924,6 +939,7 @@ function wreckCar(
   const leash = state.config.mode === 'leash';
   const shutdown = victim.streak >= 3;
   victim.alive = false;
+  victim.launchVz = 0;
   victim.eliminated = leash;
   victim.respawnTimer = leash ? 0 : customRespawnSec ?? RESPAWN_TIME;
   victim.deaths += 1;
@@ -1111,6 +1127,7 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
   car.vy = 0;
   car.z = 0;
   car.vz = 0;
+  car.launchVz = 0;
   car.angularVel = 0;
   car.speed = 0;
   car.hp = state.suddenDeath ? 1 : spec.maxHp;
@@ -1712,6 +1729,7 @@ export function stepSingleCarMovement(
     if (car.z <= 0) {
       car.z = 0;
       car.vz = 0;
+      car.launchVz = 0;
     }
   }
 
@@ -1757,6 +1775,7 @@ export function stepSingleCarMovement(
         const align = Math.cos(car.angle - ramp.angle);
         if (align > 0.35 && car.speed > 135) {
           const boostScale = ramp.launchScale > 0.65 ? 0.8 : 0.68;
+          car.launchVz = 0;
           car.vz = clamp(car.speed * boostScale, 165, 290);
           car.z = 2;
           hitRamp = true;
@@ -2552,7 +2571,18 @@ export function stepSimulation(
     // Danger-Close Flare Dodge on Boost tap!
     const boostPressed = input.boost && !car.boostHeld;
     car.boostHeld = input.boost;
-    if (boostPressed && closestThreat && car.nitro >= FLARE_NITRO_COST) {
+    // One fresh press buys one maneuver. Recover along the nose without also
+    // consuming a flare or triggering the bike's ground lunge on the same tick.
+    const recovering = boostPressed && car.launchVz > 0 && car.nitro >= RECOVERY_NITRO_COST;
+    if (recovering) {
+      car.nitro -= RECOVERY_NITRO_COST;
+      car.launchVz = 0;
+      car.vz = Math.min(car.vz, -85);
+      const speed = clamp(car.vx * Math.cos(car.angle) + car.vy * Math.sin(car.angle), 215, 410);
+      car.vx = speed * Math.cos(car.angle);
+      car.vy = speed * Math.sin(car.angle);
+      pushEvent(state, ctx, 'recovery', car.x, car.y, { actorId: car.id, label: 'SAVED!' });
+    } else if (boostPressed && closestThreat && car.nitro >= FLARE_NITRO_COST) {
       const m = state.missiles[closestThreat.idx];
       if (m) {
         car.nitro -= FLARE_NITRO_COST;
@@ -2567,7 +2597,7 @@ export function stepSimulation(
     }
 
     // Slasher Bike Boost Lunge!
-    const lunging = boostPressed && spec.sideMelee && car.nitro >= 14 && car.z <= 2 && car.lungeCooldown <= 0;
+    const lunging = boostPressed && !recovering && spec.sideMelee && car.nitro >= 14 && car.z <= 2 && car.lungeCooldown <= 0;
     if (lunging) {
       car.nitro -= 14;
       car.lungeCooldown = 0.9;

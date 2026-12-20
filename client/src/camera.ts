@@ -43,7 +43,8 @@ export function updateDynamicCamera(
   viewHeight: number,
   dt: number,
   punchZoom = 0,
-  tiltRad = 0
+  tiltRad = 0,
+  toybox = false
 ): void {
   const safeDt = clamp(dt, 0.001, 0.05);
   const track = TRACKS[state.config.trackId];
@@ -134,7 +135,9 @@ export function updateDynamicCamera(
   else if (!focusCar.alive) zoomFactor = 1.0;
 
   zoomFactor = clamp(zoomFactor, 0.64, 1.24);
-  const targetZoom = baseScale * zoomFactor * (1 + punchZoom);
+  // The closer grid view shows the miniatures, then opens up when the pack launches.
+  const scale = toybox ? (state.phase === 'countdown' ? 1.42 : 1.14) : 1;
+  const targetZoom = baseScale * zoomFactor * scale * (1 + punchZoom);
 
   const zoomRate = targetZoom < cam.zoom ? 5.0 : 2.4;
   cam.zoom += (targetZoom - cam.zoom) * (1 - Math.exp(-zoomRate * safeDt));
@@ -159,8 +162,10 @@ export function updateDynamicCamera(
   const clampedCombatX = clamp(combatOffsetX, -95, 95);
   const clampedCombatY = clamp(combatOffsetY, -95, 95);
 
-  const targetX = focusCar.x + lookX + clampedCombatX;
-  const targetY = focusCar.y + lookY + clampedCombatY;
+  const maxX = viewWidth * 0.31 / targetZoom;
+  const maxY = viewHeight * 0.31 / targetZoom;
+  const targetX = focusCar.x + clamp(lookX + clampedCombatX, -maxX, maxX);
+  const targetY = focusCar.y + clamp(lookY + clampedCombatY, -maxY, maxY);
 
   const followAlpha = 1 - Math.exp(-7.5 * safeDt);
   cam.x += (targetX - cam.x) * followAlpha;

@@ -7,155 +7,83 @@
     <meta name="theme-color" content="#0d1117" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <title>SUPCAR — Local Wi-Fi Combat Racing</title>
   </head>
   <body>
     <main class="app-stage">
       <canvas id="game-canvas" class="game-canvas" aria-label="SUPCAR race track"></canvas>
 
-      <!-- HOME / TITLE OVERLAY -->
-      <section id="home-overlay" class="overlay-screen">
-        <div class="lobby-shell">
-          <header class="brand-header">
-            <div>
-              <p class="eyebrow">COMBAT RACING · BOSS RAIDS · ARENA BRAWLS</p>
-              <h1 class="brand-title">SUPCAR</h1>
-              <p class="brand-sub">Local Wi-Fi Multiplayer across Phones, iPads &amp; Laptops</p>
-            </div>
-            <div class="header-badges">
-              <button id="btn-open-style" type="button" class="status-pill status-pill--style">
-                <span id="style-pill">STYLE · #04 TOYBOX</span>
-              </button>
-              <button id="btn-open-garage" type="button" class="status-pill status-pill--gold">
-                <span id="garage-pill">GARAGE · LVL 1</span>
-              </button>
-              <span id="conn-badge" class="status-pill">Phone Mode Ready</span>
-              <span id="gamepad-badge" class="status-pill status-pill--accent" hidden>Controller Ready</span>
-            </div>
+      <section id="home-overlay" class="overlay-screen" aria-label="Main menu">
+        <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <symbol id="i-flag" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 2h2v20H3zM6 3h16v12H6zm0 0v4h4V3zm8 0v4h4V3zm-4 4v4h4V7zm8 0v4h4V7zM6 11v4h4v-4zm8 0v4h4v-4z" fill-rule="evenodd"/></symbol>
+          <symbol id="i-host" viewBox="0 0 24 24"><circle cx="8.5" cy="7" r="4"/><path d="M1.5 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M18.5 6v8M15 10h7"/></symbol>
+          <symbol id="i-join" viewBox="0 0 24 24"><path d="M2 12h14m-5-5 5 5-5 5M14 3h7v18h-7"/></symbol>
+          <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 20h.01"/></symbol>
+          <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" stroke-width="3.4"/></symbol>
+          <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 5h10c4 0 5 8 5 12 0 3-3 3-4 1l-2-2H8l-2 2c-1 2-4 2-4-1C2 13 3 5 7 5ZM6 10.5h4M8 8.5v4m7-1h.01M18 9h.01"/></symbol>
+          <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14 4a6 6 0 0 0-2 6L3 18a2 2 0 0 0 3 3l8-9a6 6 0 0 0 7-7l-4 4-3-3 4-4a6 6 0 0 0-4 2Z"/></symbol>
+          <symbol id="i-edit" viewBox="0 0 24 24"><path d="m3 21 1-5L18 2l4 4L8 20ZM15 5l4 4"/></symbol>
+          <symbol id="i-paint" viewBox="0 0 24 24"><rect x="2" y="4" width="16" height="7" rx="1.5"/><path d="M18 7.5h4v6l-11 2V18m0 0v3" /><path stroke-width="4" d="M11 18v3"/></symbol>
+          <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="M16 8q4 4 0 8m3-11q6 7 0 14"/></symbol>
+          <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
+          <symbol id="i-helmet" viewBox="0 0 32 32"><path fill="currentColor" stroke="none" d="M2 17A14 14 0 0 1 29 12H15c-2 0-2 1-2 2l3 5c.5 1 1 1 2 1h12v5L9 29l-6-4zM16 14h13l1 4H18Z"/></symbol>
+        </svg>
+        <div class="start-screen">
+          <header class="game-header">
+            <label class="driver" for="player-name-input">
+              <span class="driver-icon"><svg><use href="#i-helmet"/></svg></span>
+              <span class="driver-info">
+                <span class="driver-name">
+                  <input id="player-name-input" type="text" maxlength="14" autocomplete="nickname" aria-label="Racer name" placeholder="RACER"/>
+                  <svg><use href="#i-edit"/></svg>
+                </span>
+                <span id="garage-pill"></span>
+              </span>
+            </label>
+            <nav class="utilities" aria-label="Game settings">
+              <button id="btn-open-garage" aria-label="Garage"><svg><use href="#i-wrench"/></svg><span>Garage</span></button>
+              <button id="btn-open-style" aria-label="Visual style"><svg><use href="#i-paint"/></svg><span id="style-pill"></span></button>
+              <button id="btn-home-controls" aria-label="Controls" title="Controls"><svg><use href="#i-gamepad"/></svg></button>
+              <button id="btn-home-mute" aria-label="Mute sound" title="Sound (M)"><svg><use href="#i-speaker"/></svg></button>
+            </nav>
           </header>
-
-          <div class="lobby-grid">
-            <!-- Left card: Driver Setup & Primary Play Actions -->
-            <div class="panel">
-              <h2>Driver Setup</h2>
-              <label class="field-label" for="player-name-input">Racer Name</label>
-              <input
-                id="player-name-input"
-                class="text-input"
-                type="text"
-                maxlength="14"
-                autocomplete="nickname"
-                placeholder="DUKE"
-              />
-
-              <span class="field-label">Vehicle Class</span>
-              <div id="class-picker" class="segmented segmented--5" role="group" aria-label="Choose vehicle class">
-                <button type="button" class="seg-btn" data-class="light">Coupe</button>
-                <button type="button" class="seg-btn is-active" data-class="balanced">Rally</button>
-                <button type="button" class="seg-btn" data-class="heavy">Plow</button>
-                <button type="button" class="seg-btn" data-class="bike">Bike</button>
-                <button type="button" class="seg-btn" data-class="chariot">Chariot</button>
-              </div>
-              <p id="class-tagline" class="helper-text">Vagabond · Balanced combat rally · 100 HP</p>
-
-              <span class="field-label">Game Mode</span>
-              <div id="home-mode-picker" class="segmented segmented--6" role="group" aria-label="Choose game mode">
-                <button type="button" class="seg-btn is-active" data-home-mode="race">Race</button>
-                <button type="button" class="seg-btn" data-home-mode="leash">Leash</button>
-                <button type="button" class="seg-btn" data-home-mode="boss_raid">Boss</button>
-                <button type="button" class="seg-btn" data-home-mode="sumo">Sumo</button>
-                <button type="button" class="seg-btn" data-home-mode="bomb_tag">Bomb</button>
-                <button type="button" class="seg-btn" data-home-mode="crown">Crown</button>
-              </div>
-              <p id="home-mode-tagline" class="helper-text">Checkpoint Brawl · Combat racing with hazards, drafts &amp; elemental combos</p>
-
-              <span class="field-label">Track / Arena</span>
-              <div id="home-track-picker" class="segmented segmented--tracks" role="group" aria-label="Choose track">
-                <button type="button" class="seg-btn is-active" data-home-track="amiga_circuit">Iron Crossing</button>
-                <button type="button" class="seg-btn" data-home-track="drawbridge_gorge">Drawbridge</button>
-                <button type="button" class="seg-btn" data-home-track="slag_foundry">Slag Foundry</button>
-                <button type="button" class="seg-btn" data-home-track="crossroads_brawl">Crossroads</button>
-                <button type="button" class="seg-btn" data-home-track="thunderdome_arena">Thunderdome</button>
-              </div>
-
-              <span class="field-label">Car Paint</span>
-              <div id="color-picker" class="color-swatches" role="radiogroup" aria-label="Choose car color"></div>
-
-              <div class="action-stack">
-                <button id="btn-create-lobby" type="button" class="btn btn--primary btn--lg">
-                  Create Race Lobby
-                </button>
-
-                <div class="action-row">
-                  <button id="btn-quick-play" type="button" class="btn btn--accent">
-                    Instant Solo Race
-                  </button>
-                  <button id="btn-phone-join" type="button" class="btn btn--secondary">
-                    Join Phone (P2P)
-                  </button>
-                </div>
-
-                <div id="server-actions" class="server-actions" hidden>
-                  <form id="join-code-form" class="code-form">
-                    <input
-                      id="room-code-input"
-                      class="text-input code-input"
-                      type="text"
-                      maxlength="4"
-                      placeholder="CODE"
-                      aria-label="Lobby code"
-                    />
-                    <button type="submit" class="btn btn--secondary">Join Code</button>
-                    <button id="btn-open-lan-qr" type="button" class="btn btn--ghost">
-                      Wi-Fi QR
-                    </button>
-                  </form>
-                </div>
-              </div>
+          <h1 class="game-logo">
+            <img src="./assets/supcar.svg" alt="SUPCAR" />
+            <span>Combat Racing</span>
+          </h1>
+          <nav class="play-actions" aria-label="Play">
+            <button id="btn-quick-play">
+              <svg><use href="#i-flag"/></svg>Quick Play
+              <svg class="more" viewBox="0 0 32 24"><path d="m4 3 9 9-9 9m13-18 9 9-9 9" stroke-width="5"/></svg>
+            </button>
+            <button id="btn-create-lobby"><svg><use href="#i-host"/></svg>Host Lobby<svg class="more"><use href="#i-arrow"/></svg></button>
+            <button id="btn-join-lobby"><svg><use href="#i-join"/></svg>Join Lobby<svg class="more"><use href="#i-arrow"/></svg></button>
+          </nav>
+          <div class="showroom">
+            <div class="vehicle-stage">
+              <div id="racing-number" aria-hidden="true">07</div>
+              <canvas id="vehicle-model" aria-label="Drag to rotate your vehicle"></canvas>
+              <img hidden id="vehicle-still" alt="" />
             </div>
-
-            <!-- Right card: Live Art Style, Open Wi-Fi Lobbies & Controls -->
-            <div class="panel">
-              <div class="style-strip-block">
-                <div class="panel-head">
-                  <h2>Visual Style</h2>
-                  <span id="home-style-label" class="mono-tag">#04 Toybox Diorama</span>
-                </div>
-                <div id="home-style-strip" class="style-strip" role="radiogroup" aria-label="Choose visual art style"></div>
-              </div>
-
-              <div id="lan-rooms-block" class="rooms-block">
-                <div class="panel-head">
-                  <h2>Open Wi-Fi Lobbies</h2>
-                  <span id="lan-url-hint" class="mono-tag">Phones-only P2P ready</span>
-                </div>
-                <ul id="room-list" class="room-list">
-                  <li class="room-empty">
-                    No open lobbies yet — tap <strong>Create Race Lobby</strong> so friends on Wi-Fi can join you!
-                  </li>
-                </ul>
-              </div>
-
-              <div class="panel-head">
-                <h3>Controls</h3>
-                <button id="btn-home-controls" type="button" class="btn btn--ghost btn--sm">
-                  Configure
-                </button>
-              </div>
-              <div class="segmented segmented--3" role="group" aria-label="Steering control mode">
-                <button id="mode-direct-btn" type="button" class="seg-btn is-active">Direct Stick</button>
-                <button id="mode-buttons-btn" type="button" class="seg-btn">Left / Right</button>
-                <button id="mode-tilt-btn" type="button" class="seg-btn">Tilt Phone</button>
-              </div>
-              <p id="controls-summary" class="helper-text">
-                <strong>Direct Stick</strong> steers where you point. Switch to <strong>Left / Right</strong> buttons or <strong>Tilt</strong> anytime. One Fire button for weapons; MG auto-fires when aimed ahead.
-              </p>
+            <div id="class-picker" role="group" aria-label="Choose vehicle class">
+              <button id="prev-class" aria-label="Previous vehicle"><svg><use href="#i-arrow"/></svg></button>
+              <div aria-live="polite"><h2 id="class-name">Vagabond</h2><p id="class-tagline"></p></div>
+              <button id="next-class" aria-label="Next vehicle"><svg><use href="#i-arrow"/></svg></button>
             </div>
+            <div id="color-picker" role="radiogroup" aria-label="Car paint"></div>
           </div>
           <p id="home-error" class="error-banner" role="alert" hidden></p>
         </div>
+        <footer class="race-options">
+          <button id="choose-mode"><svg><use href="#i-flag"/></svg><span>Game mode<strong id="mode-name"></strong></span><svg class="down"><use href="#i-arrow"/></svg></button>
+          <button id="choose-track">
+            <svg id="track-outline" viewBox="0 0 100 72" aria-hidden="true"><path/></svg>
+            <span>Track<strong id="track-name"></strong></span><svg class="down"><use href="#i-arrow"/></svg>
+          </button>
+          <span class="net-status"><svg><use href="#i-wifi"/></svg><span id="conn-badge">Local play</span></span>
+        </footer>
       </section>
 
       <!-- SHARED RACE LOBBY OVERLAY -->
@@ -325,7 +253,7 @@
               <span id="mute-icon" aria-hidden="true">SFX</span>
             </button>
             <button id="btn-hud-leave" type="button" class="icon-btn icon-btn--danger" aria-label="Quit or open game menu">
-              <span aria-hidden="true">QUIT</span>
+              <span aria-hidden="true">MENU</span>
             </button>
           </div>
         </div>
@@ -347,6 +275,7 @@
             </div>
           </div>
           <div id="hud-mg-status" class="mg-status">AUTO-MG READY</div>
+          <div id="hud-weapon" class="weapon-status" hidden></div>
         </div>
 
         <!-- PHONE / TOUCH CONTROLS (ONE FIRE BUTTON + BOOST + DIRECT STICK / L-R BUTTONS / TILT) -->
@@ -423,6 +352,45 @@
       </section>
     </main>
 
+    <dialog id="join-dialog" class="modal-dialog" closedby="any" aria-labelledby="join-title">
+      <div class="dialog-head">
+        <h1 id="join-title">Join Lobby</h1>
+        <form method="dialog"><button class="icon-btn" aria-label="Close">✕</button></form>
+      </div>
+      <div id="server-actions" hidden>
+        <form id="join-code-form" class="code-form">
+          <input id="room-code-input" class="text-input code-input" type="text" maxlength="4" required placeholder="CODE" aria-label="Lobby code"/>
+          <button class="btn btn--primary">Join code</button>
+          <button type="button" id="btn-open-lan-qr" class="btn btn--ghost">Wi-Fi QR</button>
+        </form>
+        <h2>Open Wi-Fi lobbies</h2>
+        <ul id="room-list" class="room-list"></ul>
+      </div>
+      <span id="lan-url-hint" class="mono-tag">Pair directly with a host phone over Wi-Fi.</span>
+      <button id="btn-phone-join" class="btn btn--secondary">Join a phone with a pairing code</button>
+      <p id="join-error" class="error-banner" role="alert" hidden></p>
+    </dialog>
+
+    <dialog id="race-dialog" class="modal-dialog" closedby="any" aria-labelledby="race-title">
+      <div class="dialog-head">
+        <h1 id="race-title">Race setup</h1>
+        <form method="dialog"><button class="icon-btn" aria-label="Close">✕</button></form>
+      </div>
+      <span class="field-label">Game mode</span>
+      <div id="home-mode-picker" class="segmented segmented--3" role="group" aria-label="Choose game mode">
+        <button class="seg-btn" data-home-mode="race">Race</button>
+        <button class="seg-btn" data-home-mode="leash">Leash</button>
+        <button class="seg-btn" data-home-mode="boss_raid">Boss</button>
+        <button class="seg-btn" data-home-mode="sumo">Sumo</button>
+        <button class="seg-btn" data-home-mode="bomb_tag">Bomb</button>
+        <button class="seg-btn" data-home-mode="crown">Crown</button>
+      </div>
+      <p id="home-mode-tagline" class="helper-text"></p>
+      <span class="field-label">Track</span>
+      <div id="home-track-picker" class="track-list" role="group" aria-label="Choose track"></div>
+      <form method="dialog"><button class="btn btn--primary btn--full">Done</button></form>
+    </dialog>
+
     <!-- NATIVE MODAL DIALOG: IN-RACE GAME / QUIT MENU -->
     <dialog id="pause-dialog" class="modal-dialog" closedby="any" aria-labelledby="pause-dialog-title">
       <div class="dialog-head">
@@ -445,6 +413,7 @@
         <button id="btn-pause-to-lobby" type="button" class="btn btn--accent">
           Back to Race Lobby
         </button>
+        <button id="btn-pause-invite" type="button" class="btn btn--secondary">Invite over Wi-Fi</button>
         <button id="btn-pause-style" type="button" class="btn btn--secondary">
           Switch Visual Art Style
         </button>
@@ -589,7 +558,9 @@
         </button>
       </div>
 
+      <span id="gamepad-badge" class="status-pill" hidden>Controller ready</span>
       <div class="controls-legend">
+        <p><strong>Checkpoint Brawl</strong> — Hard hits launch rivals at 60% hull or less. Tap nitro (Shift) while tumbling to recover for 14 nitro.</p>
         <p><strong>Auto Machine Gun:</strong> Hold your nose aimed at a rival straight ahead to auto-fire.</p>
         <p><strong>One Fire Button:</strong> Triggers collected Mines, Spikes, Oil Slick, Rip-Saw, EMP Nova, Track Missiles, or Orbit Missiles (or fires MG when empty).</p>
         <p><strong>Flare Dodge &amp; Horn:</strong> Tap Nitro when an incoming missile ring flashes red to pop Flares. Press H / D-Pad Up / HORN pill to honk!</p>

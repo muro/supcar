@@ -191,6 +191,11 @@ export class SoundEngine {
         this.playToneAt(now, 980, 0.1, 'sine', 0.22 * atten, 1540, pan);
         this.playNoiseAt(now, 0.08, 3000, 0.16 * atten, pan);
         break;
+      case 'launch':
+        this.playNoiseAt(now, 0.12, 1300, 0.23 * atten, pan);
+        this.playToneAt(now, 115, 0.34, 'triangle', 0.28 * atten, 880, pan);
+        break;
+      case 'recovery':
       case 'slingshot':
         this.playToneAt(now, 280, 0.2, 'triangle', 0.22 * atten, 820, pan);
         break;

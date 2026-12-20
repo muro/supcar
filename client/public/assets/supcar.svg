@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 519 119">
+  <defs>
+    <path id="sup" d="M25 0H81V23H32V35H68L81 48V83L67 97H1V73H52V60H14L3 49V15L17 0ZM87 0H115V72H137V0H165V82L150 97H102L87 82ZM172 0H237L251 14V52L238 66H200V97H172ZM200 23V43H223V23Z"/>
+    <path id="car" d="M272 0H331V25H285V72H331V97H272L257 82V15ZM352 0H402L423 97H394L391 81H362L359 97H331ZM376 22 367 59H386L379 22ZM425 0H489L503 14V49L492 60L507 97H477L465 65H453V97H425ZM453 23V43H475V23Z"/>
+  </defs>
+  <g transform="translate(30 6) skewX(-14) scale(.95 1)" fill-rule="evenodd" stroke-linejoin="round">
+    <g stroke="#171821" stroke-width="10" fill="#171821" transform="translate(0 8)">
+      <use href="#sup"/><use href="#car"/>
+    </g>
+    <g stroke="#171821" stroke-width="10" fill="#171821"><use href="#sup"/><use href="#car"/></g>
+    <use href="#sup" fill="#fffdf3"/><use href="#car" fill="#ff3e20"/>
+  </g>
+</svg>

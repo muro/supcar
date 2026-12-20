@@ -1,4 +1,9 @@
+import '@fontsource/barlow/latin-700.css';
+import '@fontsource/barlow-condensed/latin-800.css';
+import '@fontsource/barlow-condensed/latin-900-italic.css';
 import './styles.css';
+import './menu.css';
+import { ToyStudio } from './toybox/studio.js';
 import {
   CAR_CLASSES,
   CAR_PALETTE,
@@ -10,6 +15,7 @@ import {
   GameState,
   LanInfo,
   MG_LOCK_DELAY,
+  RECOVERY_NITRO_COST,
   RoomSummary,
   SpecialWeaponType,
   TRACKS,
@@ -90,7 +96,7 @@ function bootstrap(): void {
   // Register offline PWA service worker in production; unregister in dev so live reload is never cached
   if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
     if (import.meta.env.PROD) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
     } else {
       navigator.serviceWorker
         .getRegistrations()
@@ -101,7 +107,17 @@ function bootstrap(): void {
 
   const canvas = byId<HTMLCanvasElement>('game-canvas');
   let selectedStyle: VisualStyleId = loadSavedStyle();
-  const renderer = new GameRenderer(canvas, selectedStyle);
+  const vehicleCanvas = byId<HTMLCanvasElement>('vehicle-model');
+  const still = byId<HTMLImageElement>('vehicle-still');
+  let studio: ToyStudio | undefined;
+  try {
+    studio = new ToyStudio(vehicleCanvas);
+  } catch {
+    // Older phones may not provide WebGL2. Keep the whole menu and the canvas race playable.
+    vehicleCanvas.hidden = true;
+    still.hidden = false;
+  }
+  const renderer = new GameRenderer(canvas, selectedStyle, studio);
   const camera = createCamera();
   const sound = new SoundEngine();
   const feel = new GameFeelEngine();
@@ -116,13 +132,24 @@ function bootstrap(): void {
   const connBadge = byId<HTMLElement>('conn-badge');
   const gamepadBadge = byId<HTMLElement>('gamepad-badge');
   const stylePill = byId<HTMLElement>('style-pill');
-  const homeStyleLabel = byId<HTMLElement>('home-style-label');
-  const homeStyleStrip = byId<HTMLElement>('home-style-strip');
   const styleDialog = byId<HTMLDialogElement>('style-dialog');
   const styleModalGrid = byId<HTMLElement>('style-modal-grid');
   const garagePill = byId<HTMLElement>('garage-pill');
   const nameInput = byId<HTMLInputElement>('player-name-input');
-  const classPicker = byId<HTMLElement>('class-picker');
+  const joinDialog = byId<HTMLDialogElement>('join-dialog');
+  const raceDialog = byId<HTMLDialogElement>('race-dialog');
+  const joinError = byId('join-error');
+  byId('btn-join-lobby').addEventListener('click', () => {
+    joinError.hidden = true;
+    joinDialog.showModal();
+  });
+  for (const id of ['choose-mode', 'choose-track']) {
+    byId(id).addEventListener('click', () => {
+      raceDialog.showModal();
+      const picker = id === 'choose-mode' ? homeModePicker : homeTrackPicker;
+      picker.querySelector<HTMLButtonElement>('.is-active')?.focus();
+    });
+  }
   const classTagline = byId<HTMLElement>('class-tagline');
   const homeModePicker = byId<HTMLElement>('home-mode-picker');
   const homeModeTagline = byId<HTMLElement>('home-mode-tagline');
@@ -172,6 +199,7 @@ function bootstrap(): void {
   const hudHpFill = byId<HTMLElement>('hud-hp-fill');
   const hudNitroFill = byId<HTMLElement>('hud-nitro-fill');
   const hudMgStatus = byId<HTMLElement>('hud-mg-status');
+  const hudWeapon = byId<HTMLElement>('hud-weapon');
   const muteIcon = byId<HTMLElement>('mute-icon');
 
   const touchControlsEl = byId<HTMLElement>('touch-controls');
@@ -267,7 +295,7 @@ function bootstrap(): void {
   // Persisted racer prefs & Local Garage Passport
   const garage = loadGarageProfile();
   let selectedColor: string =
-    localStorage.getItem('supcar_color') || CAR_PALETTE[Math.floor(Math.random() * CAR_PALETTE.length)];
+    localStorage.getItem('supcar_color') || CAR_PALETTE[0];
   const savedClass = localStorage.getItem('supcar_class') as CarClassId | null;
   let selectedClass: CarClassId = savedClass && CAR_CLASSES[savedClass] ? savedClass : 'balanced';
   let selectedMode: GameModeId = 'race';
@@ -294,7 +322,7 @@ function bootstrap(): void {
 
   const syncGarageUI = () => {
     const lvl = getGarageLevel(garage.xp);
-    garagePill.textContent = `GARAGE · LVL ${lvl} · ${garage.scrap}⚙`;
+    garagePill.textContent = `LVL ${lvl}   /   ${garage.scrap} SCRAP`;
     garageSummary.textContent = `Level ${lvl} (${garage.xp} XP) · ${garage.scrap} Scrap · ${garage.wins} Wins · ${garage.kills} Wrecks`;
 
     const renderGroup = <T extends string>(
@@ -354,13 +382,9 @@ function bootstrap(): void {
     saveVisualStyle(styleId);
     renderer.setStyle(styleId);
     const spec = VISUAL_STYLES[styleId];
-    stylePill.textContent = `STYLE · ${spec.number} ${spec.shortLabel.toUpperCase()}`;
-    homeStyleLabel.textContent = `${spec.number} ${spec.label}`;
-    for (const el of homeStyleStrip.querySelectorAll<HTMLButtonElement>('[data-style-id]')) {
-      const active = el.dataset.styleId === styleId;
-      el.classList.toggle('is-active', active);
-      el.setAttribute('aria-checked', String(active));
-    }
+    stylePill.textContent = spec.shortLabel;
+    byId('btn-open-style').title = `Track style · ${spec.label}`;
+    document.body.classList.toggle('toybox', styleId === 'toybox');
     for (const el of styleModalGrid.querySelectorAll<HTMLButtonElement>('[data-style-id]')) {
       const active = el.dataset.styleId === styleId;
       el.classList.toggle('is-active', active);
@@ -369,22 +393,8 @@ function bootstrap(): void {
   };
 
   const buildStylePickers = () => {
-    homeStyleStrip.innerHTML = '';
     styleModalGrid.innerHTML = '';
     for (const spec of VISUAL_STYLE_LIST) {
-      const thumb = document.createElement('button');
-      thumb.type = 'button';
-      thumb.className = 'style-thumb';
-      thumb.dataset.styleId = spec.id;
-      thumb.setAttribute('role', 'radio');
-      thumb.title = `${spec.number} ${spec.label} — ${spec.tagline}`;
-      thumb.innerHTML = `<img src="${spec.previewUrl}" alt="${spec.label}" loading="lazy" /><span class="style-thumb-label">${spec.shortLabel}</span>`;
-      thumb.addEventListener('click', () => {
-        sound.unlock();
-        applyVisualStyle(spec.id);
-      });
-      homeStyleStrip.appendChild(thumb);
-
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'style-card';
@@ -431,7 +441,21 @@ function bootstrap(): void {
     sound.playHorn(garage.equipped.horn);
   });
 
+  const outlines = new Map<TrackId, string>();
+  for (const track of Object.values(TRACKS)) {
+    const path = track.samples.filter((_, i) => i % 3 === 0)
+      .map(s => `${(100 * s.x / track.worldWidth).toFixed(1)},${(72 * s.y / track.worldHeight).toFixed(1)}`);
+    const outline = 'M' + path.join('L') + 'Z';
+    outlines.set(track.id, outline);
+    const button = document.createElement('button');
+    button.dataset.homeTrack = track.id;
+    button.className = 'seg-btn';
+    button.innerHTML = `<svg viewBox="0 0 100 72" aria-hidden="true"><path d="${outline}"/></svg>${track.name}`;
+    homeTrackPicker.append(button);
+  }
   const syncTrackPickerUI = () => {
+    byId('track-name').textContent = TRACKS[selectedTrack].name;
+    byId('track-outline').querySelector('path')!.setAttribute('d', outlines.get(selectedTrack)!);
     for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
       btn.classList.toggle('is-active', btn.dataset.homeTrack === selectedTrack);
     }
@@ -446,6 +470,7 @@ function bootstrap(): void {
 
   const syncModeUI = () => {
     const meta = GAME_MODES[selectedMode];
+    byId('mode-name').textContent = meta.label;
     homeModeTagline.textContent = `${meta.label} · ${meta.tagline}`;
     for (const btn of homeModePicker.querySelectorAll<HTMLButtonElement>('[data-home-mode]')) {
       btn.classList.toggle('is-active', btn.dataset.homeMode === selectedMode);
@@ -461,24 +486,39 @@ function bootstrap(): void {
   }
   syncModeUI();
 
+  const classes: CarClassId[] = ['balanced', 'bike', 'heavy', 'light', 'chariot'];
+  const numbers = { balanced: '07', bike: '01', heavy: '04', light: '02', chariot: '05' };
+  const traits = {
+    balanced: 'Rally · All-rounder', bike: 'Bike · Side strikes', heavy: 'Truck · Armored plow',
+    light: 'Coupe · Drift turbo', chariot: 'Chariot · Wheel blades',
+  };
   const syncClassUI = () => {
     const spec = CAR_CLASSES[selectedClass];
-    classTagline.textContent = `${spec.label} · ${spec.tagline}`;
-    for (const btn of classPicker.querySelectorAll<HTMLButtonElement>('[data-class]')) {
-      btn.classList.toggle('is-active', btn.dataset.class === selectedClass);
-    }
+    byId('class-name').textContent = spec.label;
+    byId('racing-number').textContent = numbers[selectedClass];
+    classTagline.textContent = `${traits[selectedClass]} · ${spec.maxHp} HP`;
+    if (!studio) still.src = `./assets/toybox/${selectedClass}.webp`;
   };
-  for (const btn of classPicker.querySelectorAll<HTMLButtonElement>('[data-class]')) {
-    btn.addEventListener('click', () => {
-      selectedClass = btn.dataset.class as CarClassId;
-      localStorage.setItem('supcar_class', selectedClass);
-      syncClassUI();
-    });
-  }
+  const stepClass = (direction: number) => {
+    selectedClass = classes[(classes.indexOf(selectedClass) + direction + classes.length) % classes.length];
+    localStorage.setItem('supcar_class', selectedClass);
+    syncClassUI();
+  };
+  byId('prev-class').addEventListener('click', () => stepClass(-1));
+  byId('next-class').addEventListener('click', () => stepClass(1));
+  window.addEventListener('keydown', e => {
+    if (homeOverlay.hidden || document.querySelector('dialog[open]') || e.target === nameInput) return;
+    if (e.key === 'ArrowLeft') stepClass(-1);
+    if (e.key === 'ArrowRight') stepClass(1);
+  });
   syncClassUI();
 
   // Build car paint swatches
   const renderSwatches = () => {
+    if (!studio) {
+      const hues = [0, 185, 48, 122, 27, 276];
+      still.style.filter = `hue-rotate(${hues[CAR_PALETTE.findIndex(hex => hex === selectedColor)] ?? 0}deg)`;
+    }
     colorPicker.innerHTML = '';
     for (const hex of CAR_PALETTE) {
       const btn = document.createElement('button');
@@ -503,6 +543,8 @@ function bootstrap(): void {
   });
 
   const showError = (msg: string) => {
+    joinError.textContent = msg;
+    joinError.hidden = !msg;
     homeError.textContent = msg;
     homeError.hidden = !msg;
   };
@@ -513,12 +555,17 @@ function bootstrap(): void {
     savedMode === 'buttons' || savedMode === 'direct' ? savedMode : 'direct';
 
   // Input Controller (Direct Stick + L/R Buttons + Tilt + Gamepad + Keyboard)
+  function toggleMute() {
+    sound.unlock();
+    const muted = sound.toggleMute();
+    muteIcon.textContent = muted ? 'MUTE' : 'SFX';
+    const button = byId('btn-home-mute');
+    button.setAttribute('aria-label', muted ? 'Enable sound' : 'Mute sound');
+    button.querySelector('use')!.setAttribute('href', muted ? '#i-muted' : '#i-speaker');
+  }
   const input = new InputController({
     initialMode: initialSteerMode,
-    onMuteToggle: () => {
-      const muted = sound.toggleMute();
-      muteIcon.textContent = muted ? 'MUTE' : 'SFX';
-    },
+    onMuteToggle: toggleMute,
     onAnyUserGesture: () => sound.unlock(),
     onStatusChange: ({ gamepadName, steerMode }) => {
       gamepadBadge.hidden = !gamepadName;
@@ -547,9 +594,6 @@ function bootstrap(): void {
   chkShowTouch.checked = forceShowTouch;
 
   const syncSteerModeUI = (mode: SteerMode) => {
-    byId('mode-direct-btn').classList.toggle('is-active', mode === 'direct');
-    byId('mode-buttons-btn').classList.toggle('is-active', mode === 'buttons');
-    byId('mode-tilt-btn').classList.toggle('is-active', mode === 'tilt');
     byId('dlg-mode-direct').classList.toggle('is-active', mode === 'direct');
     byId('dlg-mode-buttons').classList.toggle('is-active', mode === 'buttons');
     byId('dlg-mode-tilt').classList.toggle('is-active', mode === 'tilt');
@@ -586,9 +630,6 @@ function bootstrap(): void {
     syncSteerModeUI(mode);
   };
 
-  byId('mode-direct-btn').addEventListener('click', () => void applySteerMode('direct'));
-  byId('mode-buttons-btn').addEventListener('click', () => void applySteerMode('buttons'));
-  byId('mode-tilt-btn').addEventListener('click', () => void applySteerMode('tilt'));
   byId('dlg-mode-direct').addEventListener('click', () => void applySteerMode('direct'));
   byId('dlg-mode-buttons').addEventListener('click', () => void applySteerMode('buttons'));
   byId('dlg-mode-tilt').addEventListener('click', () => void applySteerMode('tilt'));
@@ -615,7 +656,7 @@ function bootstrap(): void {
   const net = new NetworkClient({
     onServerStatus: (online) => {
       serverActions.hidden = !online;
-      connBadge.textContent = online ? 'Wi-Fi Server Connected' : 'Phone-Only Mode (No Server)';
+      connBadge.textContent = online ? 'Wi-Fi connected' : 'Phone mode';
       if (online) {
         void net.fetchLanInfo().then((info) => {
           lanInfo = info;
@@ -631,15 +672,20 @@ function bootstrap(): void {
     onRoomJoined: (_code, state) => {
       showError('');
       p2pDialog.close();
+      joinDialog.close();
       renderer.clearEffects();
       feel.reset();
       lastCountdownNum = -1;
+      const local = state.cars.find(car => car.id === net.playerId);
+      if (local) Object.assign(camera, createCamera(local.x, local.y));
       syncScreens(state);
     },
     onState: (state, newEvents) => {
       if (state.phase === 'countdown' && lastRenderedPhase !== 'countdown') {
         renderer.clearEffects();
         feel.reset();
+        const local = state.cars.find(car => car.id === net.playerId);
+        if (local) Object.assign(camera, createCamera(local.x, local.y));
         lastCountdownNum = -1;
       }
       handleStateEvents(state, newEvents);
@@ -750,6 +796,12 @@ function bootstrap(): void {
     if (state.phase === 'lobby') {
       if (pauseDialog.open) pauseDialog.close();
       const isHost = state.hostId === net.playerId;
+      if (isHost && (state.config.mode !== selectedMode || state.config.trackId !== selectedTrack)) {
+        selectedMode = state.config.mode;
+        selectedTrack = state.config.trackId;
+        syncTrackPickerUI();
+        syncModeUI();
+      }
       const myCar = state.cars.find((c) => c.id === net.playerId);
       const humans = state.cars.filter((c) => !c.isBot);
       const readyHumans = humans.filter((c) => c.ready).length;
@@ -1046,7 +1098,11 @@ function bootstrap(): void {
 
     const lockProgress = localCar.mgTargetId ? Math.min(1, localCar.mgLockTime / MG_LOCK_DELAY) : 0;
     hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
-    if (localCar.incomingMissileDist > 0) {
+    if (localCar.launchVz > 0 && localCar.nitro >= RECOVERY_NITRO_COST) {
+      const button = input.gamepadName || !touchControlsEl.hidden ? 'NITRO' : 'SHIFT';
+      hudMgStatus.textContent = `TAP ${button} TO RECOVER`;
+      hudMgStatus.classList.add('is-locked');
+    } else if (localCar.incomingMissileDist > 0) {
       hudMgStatus.textContent = 'MISSILE! TAP NITRO -> FLARE!';
       hudMgStatus.classList.add('is-locked');
     } else if (localCar.repairing) {
@@ -1081,6 +1137,11 @@ function bootstrap(): void {
     const fl = weaponLabel(localCar.weapon, localCar.weaponAmmo);
     fireBtnLabel.textContent = fl.main;
     fireBtnSub.textContent = fl.sub;
+    // The touch fire button already shows the equipped item and ammo.
+    hudWeapon.hidden = !touchControlsEl.hidden || !localCar.weapon || !localCar.alive;
+    if (!hudWeapon.hidden) {
+      hudWeapon.textContent = `${fl.main}  ·  ${input.gamepadName ? 'A' : 'SPACE'} TO FIRE`;
+    }
 
     killFeedEl.innerHTML = '';
     for (const item of state.killFeed.slice(0, 4)) {
@@ -1191,6 +1252,11 @@ function bootstrap(): void {
 
   // Room Lobby actions
   for (const b of lobbyClassPicker.querySelectorAll<HTMLButtonElement>('[data-lobby-class]')) {
+    const preview = document.createElement('img');
+    preview.alt = '';
+    preview.loading = 'lazy';
+    preview.src = `./assets/toybox/${b.dataset.lobbyClass}.webp`;
+    b.prepend(preview);
     b.addEventListener('click', () => {
       const carClass = b.dataset.lobbyClass as CarClassId;
       selectedClass = carClass;
@@ -1341,10 +1407,11 @@ function bootstrap(): void {
 
   byId('btn-home-controls').addEventListener('click', () => controlsDialog.showModal());
   byId('btn-hud-controls').addEventListener('click', () => controlsDialog.showModal());
-  byId('btn-hud-mute').addEventListener('click', () => {
-    sound.unlock();
-    const muted = sound.toggleMute();
-    muteIcon.textContent = muted ? 'MUTE' : 'SFX';
+  byId('btn-hud-mute').addEventListener('click', toggleMute);
+  byId('btn-home-mute').addEventListener('click', toggleMute);
+  byId('btn-pause-invite').addEventListener('click', () => {
+    pauseDialog.close();
+    byId('btn-hud-invite').click();
   });
   byId('btn-hud-invite').addEventListener('click', () => {
     if (net.mode === 'phone_host') {
@@ -1548,7 +1615,8 @@ function bootstrap(): void {
         renderer.height,
         dt,
         feel.cameraPunch,
-        feel.cameraTiltRad
+        feel.cameraTiltRad,
+        selectedStyle === 'toybox'
       );
       const racingNow = renderState.phase === 'racing' && Boolean(focusCar?.alive);
       sound.updateEngine(
@@ -1572,14 +1640,7 @@ function bootstrap(): void {
       renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001, undefined, feel);
     } else {
       sound.music.stop();
-      // Animated overhead sweep over whichever Track the player picked on the Home menu!
-      const previewTrack = TRACKS[selectedTrack];
-      const t = nowMs * 0.00028;
-      camera.x = previewTrack.worldWidth * 0.5 + Math.cos(t) * 340;
-      camera.y = previewTrack.worldHeight * 0.5 + Math.sin(t * 1.3) * 220;
-      camera.zoom = Math.min(renderer.width, renderer.height) / (previewTrack.isArena ? 1200 : 1550);
-      camera.tiltRad = 0;
-      renderer.render(null, null, camera, dt, nowMs * 0.001, selectedTrack, feel);
+      studio?.show(selectedClass, selectedColor, dt);
     }
     requestAnimationFrame(tickFrame);
   };

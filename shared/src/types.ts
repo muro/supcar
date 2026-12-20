@@ -61,6 +61,7 @@ export const MISSILE_DAMAGE = 36;
 export const MISSILE_KNOCKBACK = 300;
 export const FLARE_DODGE_WINDOW_DIST = 260; // ~0.55-0.6s warning distance for 20Hz fairness
 export const FLARE_NITRO_COST = 16;
+export const RECOVERY_NITRO_COST = 14;
 
 export const ORBIT_COUNT = 3;
 export const ORBIT_RADIUS = 50;
@@ -284,7 +285,7 @@ export const GAME_MODES: Record<GameModeId, GameModeMeta> = {
     id: 'race',
     label: 'Checkpoint Brawl',
     shortLabel: 'RACE',
-    tagline: 'Combat racing with hazards, drafts & elemental combos',
+    tagline: 'Hit damaged rivals to launch them. Tap nitro in midair to recover.',
     defaultTrack: 'amiga_circuit',
   },
   boss_raid: {
@@ -390,6 +391,7 @@ export interface CarState {
   speed: number;
   z: number; // jump height above asphalt
   vz: number; // vertical velocity
+  launchVz: number; // initial velocity of a combat launch, zero for ordinary ramp jumps
 
   hp: number;
   maxHp: number;
@@ -669,6 +671,8 @@ export type GameEventType =
   | 'emp_pulse'
   | 'melee_cleave'
   | 'scythe_grind'
+  | 'launch'
+  | 'recovery'
   | 'flare_dodge'
   | 'slingshot'
   | 'oil_ignite'

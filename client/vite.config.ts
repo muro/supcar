@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: './',
   resolve: {
     alias: {
       '@supcar/shared': path.resolve(__dirname, '../shared/src/index.ts'),
@@ -29,5 +30,14 @@ export default defineConfig({
     target: 'es2022',
     outDir: 'dist',
     emptyOutDir: true,
+    // Keep the 3D engine cached across changes to the game and models.
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.endsWith('/three/build/three.core.js')) return 'three-core';
+          if (id.includes('/node_modules/three/')) return 'three-renderer';
+        },
+      },
+    },
   },
 });

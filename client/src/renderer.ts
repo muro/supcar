@@ -1,3 +1,4 @@
+import type { ToyStudio } from './toybox/studio.js';
 import {
   BossState,
   CAR_LENGTH,
@@ -88,7 +89,7 @@ export class GameRenderer {
   width = 1;
   height = 1;
 
-  constructor(canvas: HTMLCanvasElement, initialStyle: VisualStyleId = 'toybox') {
+  constructor(canvas: HTMLCanvasElement, initialStyle: VisualStyleId = 'toybox', private readonly studio?: ToyStudio) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D Canvas context unavailable');
@@ -250,6 +251,16 @@ export class GameRenderer {
         }
         if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, '#ffd60a');
         break;
+      case 'launch':
+        for (let i = 0; i < 18; i++) {
+          const a = i * Math.PI / 9;
+          const speed = i % 2 ? 360 : 220;
+          this.addParticle(ev.x, ev.y, Math.cos(a) * speed, Math.sin(a) * speed,
+            6, i % 2 ? '#ff5b24' : '#ffdf1b', 0.38);
+        }
+        this.addPopup(ev.x, ev.y - 28, 'LAUNCH!', '#ffda22');
+        break;
+      case 'recovery':
       case 'flare_dodge':
       case 'slingshot':
         for (let i = 0; i < 10; i++) {
@@ -372,6 +383,15 @@ export class GameRenderer {
 
     // 1. Pre-rendered style-skinned track canvas (with Nano Banana textures, scenery, river, shortcuts, Karussell!)
     const trackCanvas = this.getTrackCanvas(track);
+    if (this.styleId === 'toybox') {
+      // Extend the tabletop past the limits of the circuit when the camera pulls back.
+      const ground = this.textureBank.getTextures('toybox').ground;
+      const pattern = ground && ctx.createPattern(ground, 'repeat');
+      if (pattern) {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(cam.x - 3000, cam.y - 3000, 6000, 6000);
+      }
+    }
     ctx.drawImage(trackCanvas, 0, 0);
 
     // 1a-0. Permanent per-match scorch craters & skid layer!
@@ -584,6 +604,12 @@ export class GameRenderer {
       }
 
       // 8. Cars (sorted by jump height z!)
+      if (this.styleId === 'toybox') {
+        const margin = 120;
+        this.studio?.prepareRace(state.cars, car =>
+          Math.abs(car.x - cam.x) * cam.zoom < this.width / 2 + margin &&
+          Math.abs(car.y - cam.y) * cam.zoom < this.height / 2 + margin);
+      }
       const sortedCars = [...state.cars].sort((a, b) => a.z - b.z);
       for (const car of sortedCars) {
         const isLocal = car.id === localPlayerId;
@@ -807,10 +833,17 @@ export class GameRenderer {
 
     // Baked World Scenery styled per active VisualStyle!
     const [shx, shy] = pal.shadowOffset;
+    const isToy = this.styleId === 'toybox';
     const isCartoon = this.styleId === 'cartoon';
     const isGhibli = this.styleId === 'ghibli';
     const isCyber = this.styleId === 'cyberpunk';
     for (const sc of track.scenery) {
+      if (isToy && this.studio) {
+        // The original point scatter only checks distance between centers, even for wide buildings.
+        if (sc.w < 60 && track.scenery.some(stand => stand.w > 100 &&
+            Math.abs(sc.x - stand.x) < stand.w / 2 + sc.w && Math.abs(sc.y - stand.y) < stand.h + sc.h)) continue;
+        if (this.studio.drawScenery(c, sc)) continue;
+      }
       c.save();
       c.translate(sc.x, sc.y);
       c.rotate(sc.angle);
@@ -962,7 +995,9 @@ export class GameRenderer {
       getRight: (i: number) => number,
       fillStyle: string | CanvasPattern
     ) => {
+      // One nonzero fill keeps antialiasing off the shared edges between road segments.
       c.fillStyle = fillStyle;
+      c.beginPath();
       for (let i = 0; i < n; i++) {
         const s0 = samples[i];
         const s1 = samples[(i + 1) % n];
@@ -970,16 +1005,25 @@ export class GameRenderer {
         const r0 = getRight(i);
         const l1 = getLeft((i + 1) % n);
         const r1 = getRight((i + 1) % n);
-        c.beginPath();
         c.moveTo(s0.x - s0.nx * l0, s0.y - s0.ny * l0);
         c.lineTo(s0.x + s0.nx * r0, s0.y + s0.ny * r0);
         c.lineTo(s1.x + s1.nx * r1, s1.y + s1.ny * r1);
         c.lineTo(s1.x - s1.nx * l1, s1.y - s1.ny * l1);
         c.closePath();
-        c.fill();
       }
+      c.fill();
     };
 
+    if (isToy) {
+      c.save();
+      c.shadowColor = 'rgba(61, 29, 6, .5)';
+      c.shadowOffsetX = 6;
+      c.shadowOffsetY = 10;
+      c.shadowBlur = 10;
+      fillRibbon(i => samples[i].halfWidthL + samples[i].shoulderL + 14,
+                 i => samples[i].halfWidthR + samples[i].shoulderR + 14, '#192135');
+      c.restore();
+    }
     // 1. Barrier rim
     fillRibbon(
       (i) => samples[i].halfWidthL + samples[i].shoulderL + 10,
@@ -993,6 +1037,33 @@ export class GameRenderer {
       (i) => samples[i].halfWidthR + samples[i].shoulderR,
       pal.shoulder
     );
+
+    if (isToy) {
+      for (const sign of [-1, 1]) {
+        c.beginPath();
+        for (const sample of samples) {
+          const distance = sign < 0
+            ? sample.halfWidthL + sample.shoulderL : sample.halfWidthR + sample.shoulderR;
+          c.lineTo(sample.x + sign * sample.nx * (distance + 4), sample.y + sign * sample.ny * (distance + 4));
+        }
+        c.closePath();
+        c.save();
+        c.lineJoin = 'round';
+        c.lineWidth = 12;
+        c.strokeStyle = '#f8f0dc';
+        c.stroke();
+        c.setLineDash([40, 40]);
+        c.strokeStyle = '#fa3826';
+        c.stroke();
+        c.setLineDash([]);
+        c.translate(0, -4);
+        c.lineWidth = 2.5;
+        c.strokeStyle = '#ffffff88';
+        c.stroke();
+        c.restore();
+      }
+      fillRibbon(i => samples[i].halfWidthL + 3, i => samples[i].halfWidthR + 3, '#f2ecdc');
+    }
 
     // 2b. Real Branching Dirt Shortcut Lanes cutting inside hairpins!
     for (const sc of track.shortcuts) {
@@ -1149,7 +1220,7 @@ export class GameRenderer {
     c.moveTo(samples[0].racingX, samples[0].racingY);
     for (let i = 1; i < n; i++) c.lineTo(samples[i].racingX, samples[i].racingY);
     c.closePath();
-    c.strokeStyle = isCyber ? 'rgba(0, 245, 212, 0.14)' : 'rgba(0, 0, 0, 0.22)';
+    c.strokeStyle = isCyber ? 'rgba(0, 245, 212, 0.14)' : isToy ? 'rgba(10, 18, 40, 0.12)' : 'rgba(0, 0, 0, 0.22)';
     c.lineWidth = 42;
     c.lineJoin = 'round';
     c.stroke();
@@ -1188,6 +1259,22 @@ export class GameRenderer {
     c.translate(start.x, start.y);
     c.rotate(Math.atan2(start.ty, start.tx));
     const totalW = s0.halfWidthL + s0.halfWidthR;
+    if (isToy) {
+      c.lineWidth = 2.5;
+      c.strokeStyle = '#fffbe988';
+      for (const side of [-1, 1]) {
+        for (let slot = 0; slot < 3; slot++) {
+          const x = -38 - 55 * slot;
+          const y = side * 35;
+          c.beginPath();
+          c.moveTo(x - 12, y - 18);
+          c.lineTo(x, y - 18);
+          c.lineTo(x, y + 18);
+          c.lineTo(x - 12, y + 18);
+          c.stroke();
+        }
+      }
+    }
     const rows = 2;
     const cols = 12;
     const cellW = 14;
@@ -1857,23 +1944,30 @@ export class GameRenderer {
     const style = colors[p.kind];
 
     ctx.save();
-    ctx.translate(p.x, p.y + bob);
-
+    const toy = this.styleId === 'toybox' && this.studio;
+    if (toy) {
+      ctx.fillStyle = '#0c0e1c80';
+      ctx.beginPath();
+      ctx.ellipse(p.x + 2, p.y + 9, 18, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.translate(p.x, p.y + bob - (toy ? 6 : 0));
     ctx.fillStyle = style.glow;
     ctx.beginPath();
     ctx.arc(0, 0, 22, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.rotate(nowSec * 1.1 + p.id);
-    ctx.fillStyle = '#111827';
-    ctx.strokeStyle = style.bg;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.roundRect(-13, -13, 26, 26, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.rotate(-(nowSec * 1.1 + p.id));
+    if (!toy || !toy.drawPickup(ctx, style.bg)) {
+      ctx.rotate(nowSec * 1.1 + p.id);
+      ctx.fillStyle = '#111827';
+      ctx.strokeStyle = style.bg;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-13, -13, 26, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.rotate(-(nowSec * 1.1 + p.id));
+    }
     ctx.fillStyle = style.bg;
     ctx.strokeStyle = style.bg;
 
@@ -1955,6 +2049,70 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawLivery(
+    ctx: CanvasRenderingContext2D, car: CarState, carLen: number, carWid: number, stock: boolean
+  ) {
+    // Equipped Cosmetics: Livery!
+    const livery = car.cosmetics?.livery ?? 'none';
+    if (livery === 'stripes') {
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillRect(-carLen / 2 + 2, -4.5, carLen - 5, 3);
+      ctx.fillRect(-carLen / 2 + 2, 1.5, carLen - 5, 3);
+    } else if (livery === 'flames') {
+      ctx.fillStyle = '#ffd60a';
+      ctx.beginPath();
+      ctx.moveTo(carLen / 2 - 2, -carWid * 0.35);
+      ctx.lineTo(0, -carWid * 0.2);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(-4, carWid * 0.2);
+      ctx.lineTo(carLen / 2 - 2, carWid * 0.35);
+      ctx.closePath();
+      ctx.fill();
+    } else if (livery === 'hazard') {
+      ctx.fillStyle = 'rgba(17, 24, 39, 0.55)';
+      for (let hx = -carLen / 2 + 4; hx < carLen / 2 - 6; hx += 10) {
+        ctx.fillRect(hx, -carWid / 2 + 2, 4, carWid - 4);
+      }
+    } else if (stock) {
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(-carLen / 2 + 2, -3.5, carLen - 6, 7);
+    }
+  }
+
+  private drawRoofMod(
+    ctx: CanvasRenderingContext2D, car: CarState, carLen: number, carWid: number, isLight: boolean, nowSec: number
+  ) {
+    // Equipped Cosmetics: Roof Mods (Spoiler / Bullbar / Siren / Aero Wings)!
+    const mod = car.cosmetics?.roofMod ?? 'none';
+    if (mod === 'spoiler' || (mod === 'none' && isLight)) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-carLen / 2 - 2, -carWid / 2 + 1, 4.5, carWid - 2);
+    } else if (mod === 'bullbar') {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(carLen / 2 + 3, -carWid / 2);
+      ctx.lineTo(carLen / 2 + 3, carWid / 2);
+      ctx.stroke();
+    } else if (mod === 'siren') {
+      const flash = Math.floor(nowSec * 12) % 2 === 0;
+      ctx.fillStyle = flash ? '#ff3b30' : '#0284c7';
+      ctx.fillRect(-3, -7, 5, 7);
+      ctx.fillStyle = flash ? '#0284c7' : '#ff3b30';
+      ctx.fillRect(-3, 0, 5, 7);
+    } else if (mod === 'wings') {
+      ctx.fillStyle = '#ffd60a';
+      ctx.beginPath();
+      ctx.moveTo(-4, -carWid / 2);
+      ctx.lineTo(-14, -carWid / 2 - 6);
+      ctx.lineTo(-14, -carWid / 2);
+      ctx.moveTo(-4, carWid / 2);
+      ctx.lineTo(-14, carWid / 2 + 6);
+      ctx.lineTo(-14, carWid / 2);
+      ctx.fill();
+    }
+  }
+
   private drawCar(
     ctx: CanvasRenderingContext2D,
     car: CarState,
@@ -1984,7 +2142,8 @@ export class GameRenderer {
     const jumpScale = 1 + car.z * 0.0085;
     const [shx, shy] = pal.shadowOffset;
     const shadowX = shx + car.z * 0.65;
-    const shadowY = shy + car.z * 0.65;
+    const lift = this.styleId === 'toybox' && this.studio?.hasModel(car.id) ? car.z * 0.5 : 0;
+    const shadowY = shy + car.z * 0.65 - lift;
     const isHeavy = car.carClass === 'heavy';
     const isLight = car.carClass === 'light';
     const isBike = car.carClass === 'bike';
@@ -2003,7 +2162,7 @@ export class GameRenderer {
     ctx.restore();
 
     ctx.save();
-    ctx.translate(car.x, car.y);
+    ctx.translate(car.x, car.y - lift);
     ctx.scale(jumpScale, jumpScale);
     ctx.rotate(car.angle);
 
@@ -2077,7 +2236,7 @@ export class GameRenderer {
     }
 
     // Ben-Hur Gladiator BIG Gleaming Spinning Wheel-Hub Scythes!
-    if (isChariot) {
+    if (isChariot && !(this.styleId === 'toybox' && this.studio?.hasModel(car.id))) {
       for (const side of [-1, 1]) {
         ctx.save();
         ctx.translate(-2, side * (carWid * 0.5 + 11));
@@ -2099,8 +2258,16 @@ export class GameRenderer {
       }
     }
 
-    // Slasher Bike silhouette vs 4-wheel car chassis!
-    if (isBike) {
+    const modeled = this.styleId === 'toybox' && this.studio?.drawCar(ctx, car);
+    if (modeled) {
+      ctx.save();
+      ctx.rotate(-car.angle);
+      ctx.translate(0, -8);
+      ctx.rotate(car.angle);
+      this.drawLivery(ctx, car, carLen * 0.76, carWid * 0.73, false);
+      this.drawRoofMod(ctx, car, carLen, carWid, false, nowSec);
+      ctx.restore();
+    } else if (isBike) {
       // Front & rear inline tires
       ctx.fillStyle = '#0c0f14';
       ctx.fillRect(-carLen / 2 - 3, -4, 12, 8);
@@ -2135,18 +2302,6 @@ export class GameRenderer {
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(0, -3.5, 4.5, 7);
 
-      // HUGE animated side bat/machete cleave slash arc!
-      if (car.meleeSwingTimer > 0) {
-        const side = car.meleeSwingSide;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 7;
-        ctx.beginPath();
-        ctx.arc(0, side * 6, 38, side > 0 ? 0.1 : -Math.PI + 0.1, side > 0 ? Math.PI - 0.1 : -0.1);
-        ctx.stroke();
-        ctx.strokeStyle = '#ffd60a';
-        ctx.lineWidth = 3.5;
-        ctx.stroke();
-      }
     } else {
       // 4 Tires
       ctx.fillStyle = '#0c0f14';
@@ -2164,31 +2319,7 @@ export class GameRenderer {
       ctx.lineWidth = isLocal ? Math.max(2.4, pal.outlineWidth) : pal.outlineWidth;
       ctx.stroke();
 
-      // Equipped Cosmetics: Livery!
-      const livery = car.cosmetics?.livery ?? 'none';
-      if (livery === 'stripes') {
-        ctx.fillStyle = 'rgba(255,255,255,0.45)';
-        ctx.fillRect(-carLen / 2 + 2, -4.5, carLen - 5, 3);
-        ctx.fillRect(-carLen / 2 + 2, 1.5, carLen - 5, 3);
-      } else if (livery === 'flames') {
-        ctx.fillStyle = '#ffd60a';
-        ctx.beginPath();
-        ctx.moveTo(carLen / 2 - 2, -carWid * 0.35);
-        ctx.lineTo(0, -carWid * 0.2);
-        ctx.lineTo(6, 0);
-        ctx.lineTo(-4, carWid * 0.2);
-        ctx.lineTo(carLen / 2 - 2, carWid * 0.35);
-        ctx.closePath();
-        ctx.fill();
-      } else if (livery === 'hazard') {
-        ctx.fillStyle = 'rgba(17, 24, 39, 0.55)';
-        for (let hx = -carLen / 2 + 4; hx < carLen / 2 - 6; hx += 10) {
-          ctx.fillRect(hx, -carWid / 2 + 2, 4, carWid - 4);
-        }
-      } else {
-        ctx.fillStyle = 'rgba(255,255,255,0.22)';
-        ctx.fillRect(-carLen / 2 + 2, -3.5, carLen - 6, 7);
-      }
+      this.drawLivery(ctx, car, carLen, carWid, true);
 
       // Cabin / windshield
       ctx.fillStyle = '#111827';
@@ -2210,35 +2341,7 @@ export class GameRenderer {
         ctx.fill();
       }
 
-      // Equipped Cosmetics: Roof Mods (Spoiler / Bullbar / Siren / Aero Wings)!
-      const mod = car.cosmetics?.roofMod ?? 'none';
-      if (mod === 'spoiler' || (mod === 'none' && isLight)) {
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(-carLen / 2 - 2, -carWid / 2 + 1, 4.5, carWid - 2);
-      } else if (mod === 'bullbar') {
-        ctx.strokeStyle = '#e2e8f0';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(carLen / 2 + 3, -carWid / 2);
-        ctx.lineTo(carLen / 2 + 3, carWid / 2);
-        ctx.stroke();
-      } else if (mod === 'siren') {
-        const flash = Math.floor(nowSec * 12) % 2 === 0;
-        ctx.fillStyle = flash ? '#ff3b30' : '#0284c7';
-        ctx.fillRect(-3, -7, 5, 7);
-        ctx.fillStyle = flash ? '#0284c7' : '#ff3b30';
-        ctx.fillRect(-3, 0, 5, 7);
-      } else if (mod === 'wings') {
-        ctx.fillStyle = '#ffd60a';
-        ctx.beginPath();
-        ctx.moveTo(-4, -carWid / 2);
-        ctx.lineTo(-14, -carWid / 2 - 6);
-        ctx.lineTo(-14, -carWid / 2);
-        ctx.moveTo(-4, carWid / 2);
-        ctx.lineTo(-14, carWid / 2 + 6);
-        ctx.lineTo(-14, carWid / 2);
-        ctx.fill();
-      }
+      this.drawRoofMod(ctx, car, carLen, carWid, isLight, nowSec);
 
       // Twin hood machine guns
       ctx.fillStyle = '#cbd5e1';
@@ -2270,6 +2373,20 @@ export class GameRenderer {
       }
     }
 
+    if (isBike) {
+      // HUGE animated side bat/machete cleave slash arc!
+      if (car.meleeSwingTimer > 0) {
+        const side = car.meleeSwingSide;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(0, side * 6, 38, side > 0 ? 0.1 : -Math.PI + 0.1, side > 0 ? Math.PI - 0.1 : -0.1);
+        ctx.stroke();
+        ctx.strokeStyle = '#ffd60a';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+      }
+    }
     // Visceral 70ms White Hit-Flash overlay so every MG bullet & ram punch registers!
     if (hitFlashAlpha > 0.02) {
       ctx.fillStyle = `rgba(255, 255, 255, ${hitFlashAlpha * 0.85})`;
@@ -2367,7 +2484,19 @@ export class GameRenderer {
     }
 
     // Mode badges: Hot-Fuse Bomb, Vault Crown, Most-Wanted Bounty, Nemesis, Sumo Knockback %!
-    const topY = car.y - 32 - car.z * 0.35;
+    const topY = car.y - lift - (modeled ? 35 : 32) - car.z * 0.35;
+    if (isLocal && modeled) {
+      ctx.fillStyle = '#ffd921';
+      ctx.strokeStyle = '#171821';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(car.x - 6, topY + 6);
+      ctx.lineTo(car.x + 6, topY + 6);
+      ctx.lineTo(car.x, topY + 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
     const badgeY = state.config.mode === 'sumo' ? topY - 22 : topY - 17;
 
     if (car.hasBomb) {
@@ -2433,7 +2562,15 @@ export class GameRenderer {
       ctx.font = '700 10px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
-      ctx.fillText(car.name, car.x, topY - 3);
+      if (modeled) {
+        ctx.font = '800 12px "Barlow Condensed", sans-serif';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#171821';
+        ctx.strokeText(isLocal ? 'YOU' : car.name, car.x, topY - 3);
+        if (isLocal) ctx.fillStyle = '#ffd921';
+      }
+      ctx.fillText(isLocal && modeled ? 'YOU' : car.name, car.x, topY - 3);
     }
   }
 
@@ -2574,6 +2711,7 @@ export class GameRenderer {
   }
 
   private addPopup(x: number, y: number, text: string, color: string): void {
+    if (this.styleId === 'toybox') y -= 40;
     this.popups.push({ x, y, text, color, life: 1.05, maxLife: 1.05 });
     if (this.popups.length > 24) this.popups.shift();
   }
@@ -2653,7 +2791,9 @@ export class GameRenderer {
   ): void {
     const fontSize = this.width < 520 ? 18 : 20;
     ctx.save();
-    ctx.font = `900 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.font = this.styleId === 'toybox'
+      ? `italic 900 ${fontSize + 3}px "Barlow Condensed", sans-serif`
+      : `900 ${fontSize}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     for (let i = this.popups.length - 1; i >= 0; i--) {
