@@ -9,12 +9,12 @@ Top-down combat racing game inspired by **Death Rally** and **Super Cars II**. P
 Open [SUPCAR](https://aidistillery.dev/supcar/) on each phone. The host phone also races. Keep the game open on that phone.
 
 1. On one phone, tap **Host Lobby**. The lobby starts with zero bots. Use **Quick Play** for a solo race against bots.
-2. On a site with the pairing service enabled, the host sees a six-character code. For five players, have the other four tap **Join Lobby** and enter that same code.
+2. On Wi-Fi or mobile data, all guests can scan the host's QR with their phone camera, open the shared link, or enter the six-character code in **Join Lobby**. Tap the QR to enlarge it. **Share link** opens the phone's share menu, or **Copy link** copies the invite.
 3. Check the list of racers, tap **Ready Up** on each phone, then tap **Start Race** on the host.
 
-The code needs internet access and expires after ten minutes or when the race starts. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race. Returning to the lobby gives the host a new code.
+Opening the link joins with the driver's saved name and vehicle. Guests who already have the game open can paste a link into the code field or use **Join Lobby → Scan QR or paste invite**. The QR, link and code are valid for the same online lobby. They expire after ten minutes or when the race starts. Returning to the lobby generates a fresh invite. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race.
 
-**Offline pairing** works on the same Wi-Fi once the game has loaded. The host taps **Offline QR**. One guest at a time taps **Join Lobby** and **Pair offline with QR**, scans the host's invite, then shows the reply QR to the host to scan. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
+**Without internet**, load the game on each phone ahead of time and connect everyone to the same Wi-Fi. The six-character code needs the online pairing service. The host taps **Offline QR**. One guest at a time taps **Join Lobby → Scan QR or paste invite → Scan invite**, scans the host's invite, then shows the reply QR to the host to scan in the game. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
 
 ### 2. Optional Local Wi-Fi Host (1-Scan Join for Everyone)
 If you want one laptop or Raspberry Pi on your Wi-Fi to host rooms for instant 1-scan phone joining:

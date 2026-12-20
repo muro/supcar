@@ -1,90 +1,78 @@
-interface BarcodeResult {
-  rawValue?: string;
-}
-
-interface BarcodeDetectorLike {
-  detect(source: HTMLVideoElement): Promise<BarcodeResult[]>;
-}
-
-interface BarcodeDetectorCtor {
-  new (opts?: { formats?: string[] }): BarcodeDetectorLike;
-}
+import jsQR from 'jsqr';
 
 export function isCameraQrScanSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector === 'function'
-  );
+  return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 }
 
+// Decode locally so offline pairing works on browsers without BarcodeDetector.
 export class QrCameraScanner {
-  private stream: MediaStream | null = null;
-  private rafId = 0;
-  private running = false;
+  private stream?: MediaStream;
+  private timer?: ReturnType<typeof setTimeout>;
+  private video?: HTMLVideoElement;
+  private generation = 0;
 
   async start(
     video: HTMLVideoElement,
     onResult: (value: string) => void,
     onError: (msg: string) => void
   ): Promise<void> {
-    this.stop(video);
-    const Ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
-    if (!Ctor || !navigator.mediaDevices?.getUserMedia) {
-      onError('This browser cannot scan QR codes. Paste the shared invite or reply.');
+    this.stop();
+    const current = this.generation;
+    if (!isCameraQrScanSupported()) {
+      onError('Use the phone camera for a join link, or paste a shared invite.');
       return;
     }
-
     try {
-      const detector = new Ctor({ formats: ['qr_code'] });
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('Camera preview unavailable');
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       });
-      video.srcObject = this.stream;
+      if (current !== this.generation) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      this.video = video;
+      this.stream = stream;
+      video.srcObject = stream;
       await video.play();
-      this.running = true;
 
-      const scanFrame = async () => {
-        if (!this.running) return;
-        try {
-          if (video.readyState >= 2) {
-            const hits = await detector.detect(video);
-            const raw = hits.find((h) => h.rawValue)?.rawValue;
-            if (raw) {
-              this.stop(video);
-              onResult(raw);
-              return;
-            }
+      const scan = () => {
+        if (current !== this.generation) return;
+        const { videoWidth: width, videoHeight: height } = video;
+        if (video.readyState >= 2 && width && height) {
+          const scale = Math.min(1, 960 / Math.max(width, height));
+          const w = Math.round(width * scale), h = Math.round(height * scale);
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
           }
-        } catch {
-          // keep scanning
+          ctx.drawImage(video, 0, 0, w, h);
+          const value = jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' })?.data;
+          if (value) {
+            this.stop();
+            onResult(value);
+            return;
+          }
         }
-        if (this.running) {
-          this.rafId = requestAnimationFrame(() => void scanFrame());
-        }
+        this.timer = setTimeout(scan, 130);
       };
-
-      this.rafId = requestAnimationFrame(() => void scanFrame());
+      scan();
     } catch {
-      this.stop(video);
-      onError('Camera access was blocked. Paste the shared invite or reply.');
+      if (current !== this.generation) return;
+      this.stop();
+      onError('Camera unavailable. Allow camera access or paste the shared invite or reply.');
     }
   }
 
-  stop(video?: HTMLVideoElement): void {
-    this.running = false;
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
-    if (this.stream) {
-      for (const track of this.stream.getTracks()) track.stop();
-      this.stream = null;
-    }
-    if (video) {
-      video.srcObject = null;
-    }
+  stop(): void {
+    this.generation++;
+    clearTimeout(this.timer);
+    this.stream?.getTracks().forEach(track => track.stop());
+    this.stream = undefined;
+    if (this.video) this.video.srcObject = null;
+    this.video = undefined;
   }
 }

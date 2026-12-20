@@ -237,7 +237,10 @@ export function generateQrMatrix(text: string): boolean[][] {
   if (spec.alignCenters.length > 0) {
     for (const rCenter of spec.alignCenters) {
       for (const cCenter of spec.alignCenters) {
-        if (isFunction[rCenter][cCenter]) continue;
+        // Large invites need alignment marks over the timing lines too.
+        // Only the three finder corners are excluded.
+        if ((rCenter === 6 && (cCenter === 6 || cCenter === size - 7)) ||
+            (cCenter === 6 && rCenter === size - 7)) continue;
         for (let dy = -2; dy <= 2; dy++) {
           for (let dx = -2; dx <= 2; dx++) {
             const dist = Math.max(Math.abs(dx), Math.abs(dy));
@@ -298,7 +301,7 @@ export function generateQrMatrix(text: string): boolean[][] {
   return modules;
 }
 
-export function renderQrSvg(text: string, quietZone = 3): string {
+export function renderQrSvg(text: string, quietZone = 4): string {
   const matrix = generateQrMatrix(text);
   const size = matrix.length;
   const viewSize = size + quietZone * 2;

@@ -104,11 +104,18 @@
               <!-- Left column: Invite Friends & Your Car/Ready -->
               <div class="lobby-col">
                 <div id="phone-invite" class="invite-card" hidden>
+                  <button type="button" id="phone-qr" aria-label="Enlarge lobby QR code" hidden>
+                    <span class="qr-box" id="phone-qr-image"></span>
+                    <span>Enlarge QR</span>
+                  </button>
                   <div class="invite-meta">
-                    <strong>Join over Wi-Fi or mobile data</strong>
+                    <strong>Wi-Fi or mobile data</strong>
                     <p class="helper-text" id="phone-instructions" role="status"></p>
+                    <div class="phone-invite-actions">
+                      <button id="phone-share" type="button" class="btn btn--accent btn--sm" hidden>Share link</button>
+                      <button id="phone-code-action" type="button" class="btn btn--ghost btn--sm">Copy code</button>
+                    </div>
                   </div>
-                  <button id="phone-code-action" type="button" class="btn btn--accent btn--sm">Copy code</button>
                 </div>
                 <p class="helper-text" id="phone-alert" role="alert" hidden></p>
                 <details id="phone-details" class="helper-text" hidden>
@@ -118,8 +125,8 @@
                 <div id="lobby-qr-card" class="invite-card" hidden>
                   <div id="lobby-inline-qr" class="qr-box qr-box--sm"></div>
                   <div class="invite-meta">
-                    <strong>Invite Players on Wi-Fi</strong>
-                    <p class="helper-text">Scan QR or open this address on any phone on the same Wi-Fi:</p>
+                    <strong>Local Wi-Fi</strong>
+                    <p class="helper-text">Scan or open this link on the same Wi-Fi.</p>
                     <code id="lobby-join-url" class="url-code">http://localhost:3000</code>
                     <div class="action-row">
                       <button id="btn-copy-lobby-url" type="button" class="btn btn--secondary btn--sm">Copy Link</button>
@@ -380,8 +387,9 @@
         <h2>Open Wi-Fi lobbies</h2>
         <ul id="room-list" class="room-list"></ul>
       </div>
-      <span id="lan-url-hint" class="mono-tag">Enter the six characters shown on the host phone.</span>
-      <button id="btn-phone-join" class="btn btn--secondary">Pair offline with QR</button>
+      <span id="lan-url-hint" class="helper-text">Enter the host’s six-character code or paste a join link.</span>
+      <button id="btn-phone-join" class="btn btn--secondary">Scan QR or paste invite</button>
+      <a id="external-lobby" class="btn btn--accent" hidden></a>
       <p id="join-error" class="error-banner" role="alert" hidden></p>
     </dialog>
 
@@ -450,9 +458,7 @@
           </button>
         </form>
       </div>
-      <p class="helper-text">
-        Scan with any phone camera on the same Wi-Fi network — no app install or internet needed.
-      </p>
+      <p id="lan-qr-hint" class="helper-text">Scan with a phone camera on the same Wi-Fi.</p>
       <div id="lan-qr-box" class="qr-box"></div>
       <div class="copy-row">
         <code id="lan-url-code" class="url-code">http://localhost:3000</code>
@@ -485,7 +491,7 @@
         </div>
       </div>
       <div id="p2p-guest-flow" hidden>
-        <p class="helper-text">On the same Wi-Fi, scan the host's QR or paste the shared invite.</p>
+        <p class="helper-text" id="scan-instructions">Scan the host’s QR or paste a link or code. For offline pairing, use the same Wi-Fi and show the host your reply.</p>
         <div class="scanner-wrap" id="guest-scanner-wrap" hidden>
           <video id="guest-scan-video" class="scan-video" playsinline muted></video>
         </div>

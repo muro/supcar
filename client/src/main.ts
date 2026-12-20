@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/latin-800.css';
 import '@fontsource/barlow-condensed/latin-900-italic.css';
 import './styles.css';
 import './menu.css';
-import { PHONE_CODE } from './pairing.js';
+import { inviteUrl, PUBLIC_GAME, readInvite, roomParam } from './invites.js';
 import { ToyStudio } from './toybox/studio.js';
 import {
   CAR_CLASSES,
@@ -156,6 +156,7 @@ function bootstrap(): void {
   const joinError = byId('join-error');
   byId('btn-join-lobby').addEventListener('click', () => {
     showError('');
+    externalLobby.hidden = true;
     joinDialog.showModal();
     roomCodeInput.focus();
   });
@@ -287,8 +288,7 @@ function bootstrap(): void {
   for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog, styleDialog]) {
     dlg.addEventListener('close', () => {
       dlg.returnValue = '';
-      scanner.stop(hostScanVideo);
-      scanner.stop(guestScanVideo);
+      scanner.stop();
       hostScannerWrap.hidden = true;
       guestScannerWrap.hidden = true;
     });
@@ -680,14 +680,16 @@ function bootstrap(): void {
       byId('btn-open-lan-qr').hidden = !online;
       connBadge.textContent = online ? 'Wi-Fi connected' : 'Phone mode';
       if (online) {
+        if (pendingLan && joinDialog.open) joinLan(pendingLan);
         void net.fetchLanInfo().then((info) => {
           lanInfo = info;
+          if (net.mode === 'ws' && net.latestState?.phase === 'lobby') syncScreens(net.latestState);
           if (info) {
             lanUrlHint.textContent = info.primaryUrl;
           }
         });
       } else {
-        lanUrlHint.textContent = 'Enter the six characters shown on the host phone.';
+        lanUrlHint.textContent = 'Enter the host’s six-character code or paste a join link.';
       }
     },
     onRoomList: (rooms) => renderRoomList(rooms),
@@ -748,7 +750,18 @@ function bootstrap(): void {
   // The static Pages site only offers phone pairing. LAN installations have a game server.
   if (location.hostname !== 'aidistillery.dev') net.connect();
 
+  let phoneUrl = '';
+  const phoneQr = byId<HTMLButtonElement>('phone-qr');
+  const phoneShare = byId<HTMLButtonElement>('phone-share');
+  const externalLobby = byId<HTMLAnchorElement>('external-lobby');
+  let pendingLan: string | null = null;
+  let lanTimeout: ReturnType<typeof setTimeout> | undefined;
+
   function setJoining(busy: boolean) {
+    if (!busy) {
+      clearTimeout(lanTimeout);
+      pendingLan = null;
+    }
     joinButton.disabled = roomCodeInput.disabled = busy;
     byId<HTMLButtonElement>('btn-phone-join').disabled = busy;
     joinStatus.hidden = !busy;
@@ -759,13 +772,39 @@ function bootstrap(): void {
     roomCodeHeading.toggleAttribute('data-code', Boolean(phoneCode));
     roomCodeHeading.textContent = phoneCode || 'Phone lobby';
     phoneInstructions.textContent = phoneCode
-      ? 'Everyone enters this code in Join Lobby within 10 minutes.'
+      ? 'Scan, open the link or enter the code within 10 minutes.'
       : phoneCode === null
-        ? 'Code unavailable. Retry online or use Offline QR.'
+        ? 'Code unavailable. Retry online or use Offline QR on the same Wi-Fi.'
         : 'Getting a lobby code…';
     phoneAction.hidden = phoneCode === '';
     phoneAction.textContent = phoneCode ? 'Copy code' : 'New code';
+    phoneShare.hidden = phoneQr.hidden = !phoneCode;
+    const url = phoneCode ? inviteUrl(phoneCode, location.href) : '';
+    if (phoneUrl !== url) {
+      if (lanDialog.open) lanDialog.close();
+      phoneUrl = url;
+      phoneShare.textContent = typeof navigator.share === 'function' ? 'Share link' : 'Copy link';
+      byId('phone-qr-image').innerHTML = url ? renderQrSvg(url) : '';
+    }
   }
+
+  function showPhoneQr() {
+    if (phoneUrl && phoneCode) openQrDialog(phoneUrl, 'Join ' + phoneCode, 'Scan with your camera over Wi-Fi or mobile data.');
+  }
+  phoneQr.addEventListener('click', showPhoneQr);
+  phoneShare.addEventListener('click', async () => {
+    const url = phoneUrl;
+    if (!url) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Join my SUPCAR race', url });
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+      }
+    }
+    if (phoneUrl === url) await copyLobbyLink(url, phoneShare, showPhoneQr);
+  });
 
   phoneAction.addEventListener('click', async () => {
     if (!phoneCode) return net.requestPhoneCode();
@@ -785,27 +824,69 @@ function bootstrap(): void {
   joinDialog.addEventListener('close', cancelPendingGuest);
   p2pDialog.addEventListener('close', () => {
     net.cancelOfflineInvite();
-    cancelPendingGuest();
+    // An online scan hands the connection over to the code dialog.
+    if (!joinDialog.open || !joinButton.disabled) cancelPendingGuest();
   });
 
-  // Check URL ?room=XXXX for instant LAN QR join!
-  const urlRoom = new URLSearchParams(window.location.search).get('room');
-  if (urlRoom) {
-    roomCodeInput.value = urlRoom.toUpperCase().slice(0, 4);
-    const waitJoin = setInterval(() => {
-      if (net.serverAvailable) {
-        clearInterval(waitJoin);
-        net.send({
-          type: 'join_room',
-          code: urlRoom.toUpperCase(),
-          name: getDriverName(),
-          color: selectedColor,
-          carClass: selectedClass,
-          cosmetics: garage.equipped,
-        });
-      }
-    }, 250);
-    setTimeout(() => clearInterval(waitJoin), 6000);
+  function joinLan(code: string) {
+    clearTimeout(lanTimeout);
+    pendingLan = null;
+    net.send({
+      type: 'join_room', code, name: getDriverName(), color: selectedColor,
+      carClass: selectedClass, cosmetics: garage.equipped,
+    });
+  }
+
+  function joinByInvite(text: string) {
+    if (net.latestState || joinButton.disabled) return;
+    const invite = readInvite(text, location.href);
+    showError('');
+    externalLobby.hidden = true;
+    if (!joinDialog.open) joinDialog.showModal();
+    if (invite?.kind === 'offline') {
+      if (!p2pDialog.open) openPhoneGuestDialog();
+      void createGuestAnswer(invite.signal);
+      return;
+    }
+    if (p2pDialog.open) p2pDialog.close();
+    if (!invite) {
+      showError('Enter a valid lobby code or use a SUPCAR invite.');
+      return;
+    }
+    roomCodeInput.value = invite.code;
+    if (invite.external || (invite.kind === 'phone' && net.serverAvailable)) {
+      // A LAN server and the public pairing service use separate origins.
+      externalLobby.href = invite.external ?? inviteUrl(invite.code, PUBLIC_GAME);
+      externalLobby.textContent = 'Open lobby on ' + externalLobby.host;
+      externalLobby.hidden = false;
+    } else if (invite.kind === 'phone') {
+      setJoining(true);
+      net.joinPhoneCode(invite.code, getDriverName(), selectedColor, selectedClass, garage.equipped);
+    } else if (net.serverAvailable) {
+      joinLan(invite.code);
+    } else if (location.hostname === 'aidistillery.dev') {
+      showError('For a four-character code, open the local Wi-Fi host’s link. Phone codes have six characters.');
+    } else {
+      // The first LAN connection may still be opening when a camera opens the link.
+      setJoining(true);
+      joinStatus.textContent = 'Connecting to the Wi-Fi lobby…';
+      pendingLan = invite.code;
+      lanTimeout = setTimeout(() => {
+        setJoining(false);
+        showError('Wi-Fi host unavailable. Connect to the same Wi-Fi and try again.');
+      }, 6000);
+    }
+  }
+
+  function followRoomLink() {
+    const url = new URL(location.href);
+    const code = roomParam(url);
+    if (code === null) return;
+    url.searchParams.delete('room');
+    if (new URLSearchParams(url.hash.slice(1)).has('room')) url.hash = '';
+    history.replaceState(history.state, '', url.href);
+    // Only short lobby codes can start a join on page load.
+    if (!net.latestState && !p2pDialog.open) joinByInvite(/^[A-Z0-9]{4,6}$/.test(code) ? code : '');
   }
 
   function getDriverName(): string {
@@ -865,7 +946,9 @@ function bootstrap(): void {
       return;
     }
 
+    if (state.phase !== 'lobby' && !roomOverlay.hidden && lanDialog.open) lanDialog.close();
     lastRenderedPhase = state.phase;
+    byId('btn-hud-invite').hidden = byId('btn-pause-invite').hidden = net.mode === 'phone_guest';
     homeOverlay.hidden = true;
     roomOverlay.hidden = state.phase !== 'lobby';
     hudOverlay.hidden = state.phase !== 'countdown' && state.phase !== 'racing';
@@ -902,7 +985,7 @@ function bootstrap(): void {
       // Show inline scannable Wi-Fi QR right inside LAN lobbies so friends join immediately
       if (net.mode === 'ws') {
         const baseUrl = lanInfo?.primaryUrl || window.location.origin;
-        const joinUrl = `${baseUrl}/?room=${state.roomCode}`;
+        const joinUrl = inviteUrl(state.roomCode, baseUrl);
         lobbyQrCard.hidden = false;
         if (lobbyJoinUrl.textContent !== joinUrl) {
           lobbyJoinUrl.textContent = joinUrl;
@@ -1309,37 +1392,25 @@ function bootstrap(): void {
     }
   });
 
-  // Join another phone directly over local Wi-Fi (zero desktop / zero online server)
   byId('btn-phone-join').addEventListener('click', () => {
     sound.unlock();
     showError('');
-    joinDialog.close();
     openPhoneGuestDialog();
   });
 
+  roomCodeInput.addEventListener('input', () => { externalLobby.hidden = true; });
+  roomCodeInput.addEventListener('paste', event => {
+    const value = event.clipboardData?.getData('text')?.trim();
+    if (!value || value.length <= 6) return;
+    // The input limits typing to six characters. Read whole links before truncation.
+    event.preventDefault();
+    sound.unlock();
+    joinByInvite(value);
+  });
   byId<HTMLFormElement>('join-code-form').addEventListener('submit', (e) => {
     e.preventDefault();
     sound.unlock();
-    const code = roomCodeInput.value.trim().toUpperCase();
-    showError('');
-    if (PHONE_CODE.test(code)) {
-      setJoining(true);
-      net.joinPhoneCode(code, getDriverName(), selectedColor, selectedClass, garage.equipped);
-      return;
-    }
-    if (!net.serverAvailable || !/^[A-Z0-9]{4}$/.test(code)) {
-      showError(net.serverAvailable ? 'Enter a four-character LAN code or a six-character phone code.'
-        : 'Enter all six characters from the host phone.');
-      return;
-    }
-    net.send({
-      type: 'join_room',
-      code,
-      name: getDriverName(),
-      color: selectedColor,
-      carClass: selectedClass,
-      cosmetics: garage.equipped,
-    });
+    joinByInvite(roomCodeInput.value);
   });
 
   byId('btn-open-lan-qr').addEventListener('click', () => openLanQrDialog());
@@ -1365,14 +1436,9 @@ function bootstrap(): void {
     net.send({ type: 'toggle_ready' });
   });
 
-  byId('btn-copy-lobby-url').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(lobbyJoinUrl.textContent || '');
-      byId('btn-copy-lobby-url').textContent = 'Copied!';
-      setTimeout(() => (byId('btn-copy-lobby-url').textContent = 'Copy Link'), 1500);
-    } catch {
-      // ignore clipboard errors on non-HTTPS LAN IPs
-    }
+  const copyLanLink = byId<HTMLButtonElement>('btn-copy-lobby-url');
+  copyLanLink.addEventListener('click', () => {
+    void copyLobbyLink(lobbyJoinUrl.textContent || '', copyLanLink, () => openLanQrDialog(net.latestState?.roomCode));
   });
 
   byId('btn-lobby-qr-big').addEventListener('click', () => {
@@ -1512,9 +1578,6 @@ function bootstrap(): void {
       void openPhoneHostInviteDialog();
     } else if (net.serverAvailable) {
       openLanQrDialog(net.latestState?.roomCode);
-    } else {
-      p2pStatus.textContent = 'Start a Phone Host room from the menu to pair more phones.';
-      openPhoneGuestDialog();
     }
   });
 
@@ -1522,20 +1585,36 @@ function bootstrap(): void {
 
   function openLanQrDialog(roomCode?: string): void {
     const baseUrl = lanInfo?.primaryUrl || window.location.origin;
-    const fullUrl = roomCode ? `${baseUrl}/?room=${roomCode}` : baseUrl;
-    lanUrlCode.textContent = fullUrl;
-    lanQrBox.innerHTML = renderQrSvg(fullUrl);
+    openQrDialog(roomCode ? inviteUrl(roomCode, baseUrl) : baseUrl,
+      'Join on local Wi-Fi', 'Scan with a phone camera on the same Wi-Fi.');
+  }
+
+  function openQrDialog(url: string, title: string, hint: string): void {
+    byId('lan-dialog-title').textContent = title;
+    byId('lan-qr-hint').textContent = hint;
+    lanUrlCode.textContent = url;
+    lanQrBox.innerHTML = renderQrSvg(url);
     lanDialog.showModal();
   }
 
-  byId('btn-copy-lan').addEventListener('click', async () => {
+  async function copyLobbyLink(url: string, button: HTMLButtonElement, onFailure: () => void) {
+    const label = button.textContent;
     try {
-      await navigator.clipboard.writeText(lanUrlCode.textContent || '');
-      byId('btn-copy-lan').textContent = 'Copied!';
-      setTimeout(() => (byId('btn-copy-lan').textContent = 'Copy'), 1500);
+      await navigator.clipboard.writeText(url);
+      button.textContent = 'Copied!';
+      setTimeout(() => { if (button.textContent === 'Copied!') button.textContent = label; }, 1500);
     } catch {
-      // ignore clipboard errors on non-HTTPS LAN IPs
+      onFailure();
     }
+  }
+
+  const copyQrLink = byId<HTMLButtonElement>('btn-copy-lan');
+  copyQrLink.addEventListener('click', () => {
+    void copyLobbyLink(lanUrlCode.textContent || '', copyQrLink, () => {
+      const selection = window.getSelection();
+      selection?.selectAllChildren(lanUrlCode);
+      byId('lan-qr-hint').textContent = 'Copy the selected link or scan the QR with a phone camera.';
+    });
   });
 
   async function openPhoneHostInviteDialog(): Promise<void> {
@@ -1558,7 +1637,10 @@ function bootstrap(): void {
   }
 
   function openPhoneGuestDialog(): void {
-    p2pDialogTitle.textContent = 'Join Nearby Phone (Guest)';
+    p2pDialogTitle.textContent = 'Join by invite';
+    byId('scan-instructions').textContent = isCameraQrScanSupported()
+      ? 'Scan or paste the host’s invite. For offline pairing, use the same Wi-Fi and show the host your reply.'
+      : 'Open the link with your phone camera or paste the invite. Offline pairing needs the same Wi-Fi.';
     p2pHostFlow.hidden = true;
     p2pGuestFlow.hidden = false;
     p2pGuestStep2.hidden = true;
@@ -1591,7 +1673,7 @@ function bootstrap(): void {
   async function pastePairing(receive: (data: string) => Promise<void>) {
     try {
       const data = (await navigator.clipboard.readText()).trim();
-      if (!data.startsWith('SC1.')) throw new Error();
+      if (!data) throw new Error();
       await receive(data);
     } catch {
       p2pStatus.textContent = 'Copy the shared invite or reply and allow clipboard access, or scan the QR.';
@@ -1599,7 +1681,9 @@ function bootstrap(): void {
   }
 
   byId('btn-accept-answer').addEventListener('click', () => void pastePairing(acceptHostAnswer));
-  byId('btn-create-answer').addEventListener('click', () => void pastePairing(createGuestAnswer));
+  byId('btn-create-answer').addEventListener('click', () => void pastePairing(async data => {
+    if (p2pDialog.open) joinByInvite(data);
+  }));
 
   byId('btn-scan-answer').addEventListener('click', () => {
     hostScannerWrap.hidden = false;
@@ -1633,7 +1717,7 @@ function bootstrap(): void {
       guestScanVideo,
       (val) => {
         guestScannerWrap.hidden = true;
-        void createGuestAnswer(val);
+        joinByInvite(val);
       },
       (msg) => {
         guestScannerWrap.hidden = true;
@@ -1644,6 +1728,9 @@ function bootstrap(): void {
 
   const createGuestAnswer = async (inviteCode: string) => {
     if (!inviteCode.trim()) return;
+    scanner.stop();
+    guestScannerWrap.hidden = true;
+    p2pGuestStep2.hidden = true;
     p2pStatus.textContent = 'Preparing local Wi-Fi reply...';
     try {
       currentAnswerCode = await net.joinPhoneHost(
@@ -1660,6 +1747,9 @@ function bootstrap(): void {
       p2pStatus.textContent = err instanceof Error ? err.message : 'Invalid invite code.';
     }
   };
+
+  window.addEventListener('hashchange', followRoomLink);
+  followRoomLink();
 
   // --- MAIN 60FPS+ RENDER & INPUT LOOP ---
   let lastFrameMs = performance.now();

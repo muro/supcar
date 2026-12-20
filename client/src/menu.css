@@ -488,3 +488,25 @@ body:not(.toybox) #lobby-class-picker img { display: none }
 #phone-alert { padding: 10px; color: #ffdc69; background: #302516; border-radius: 8px; }
 #phone-details summary { cursor: pointer; padding-block: 5px; }
 #phone-usage { font-variant-numeric: tabular-nums; }
+
+/* Keep the code, QR and sharing actions together on small phone screens. */
+#phone-invite { flex-wrap: nowrap; gap: clamp(8px, 3vw, 16px) }
+#phone-invite .invite-meta { flex: 1 1 0; gap: 7px }
+#phone-invite strong { font-size: 1rem; line-height: 1.2 }
+#phone-qr {
+  flex: 0 0 auto; display: grid; gap: 6px; justify-items: center;
+  color: var(--gold); background: none; border: 0; padding: 0;
+  font: 800 .86rem/1 var(--racing); text-transform: uppercase; cursor: zoom-in;
+}
+#phone-qr-image { inline-size: 111px; padding: 0; border-radius: 7px }
+@media (min-width: 385px) {
+  #phone-qr-image { inline-size: 148px }
+}
+#phone-qr-image svg { border-radius: inherit }
+.phone-invite-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.phone-invite-actions .btn { flex: 1 1 auto; padding-inline: 7px; min-height: 36px; }
+#lan-dialog .url-code, #lobby-join-url, #lan-url-hint { overflow-wrap: anywhere; min-width: 0 }
+#lan-qr-box { inline-size: min(100%, 340px, 54vh); flex-shrink: 0 }
+#p2p-offer-qr, #p2p-answer-qr { inline-size: min(100%, 300px); margin-block: .75rem }
+#p2p-dialog .action-row, #p2p-dialog .scanner-wrap { margin-block-start: .65rem }
+#external-lobby { text-decoration: none; overflow-wrap: anywhere }
