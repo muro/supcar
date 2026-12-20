@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage } from '@supcar/shared';
+import { decodeInput, RACE_STREAM, type ClientMessage, type ServerMessage } from '@supcar/shared';
 import { getLanInfo } from './networkInfo.js';
 import { RoomManager } from './roomManager.js';
 
@@ -129,10 +129,13 @@ export async function createSupcarServer(opts?: {
     sendWs(ws, { type: 'welcome', playerId });
     sendWs(ws, { type: 'room_list', rooms: rooms.listRooms() });
 
-    ws.on('message', (raw) => {
+    ws.on('message', (raw, binary) => {
       let msg: ClientMessage;
       try {
-        msg = JSON.parse(raw.toString()) as ClientMessage;
+        if (binary) {
+          if (!Buffer.isBuffer(raw) || raw.length !== 7) return;
+          msg = { type: 'input', input: decodeInput(new DataView(raw.buffer, raw.byteOffset, raw.length)) };
+        } else msg = JSON.parse(raw.toString()) as ClientMessage;
       } catch {
         sendWs(ws, { type: 'error', message: 'Invalid message format.' });
         return;
@@ -148,6 +151,7 @@ export async function createSupcarServer(opts?: {
         case 'join_quick':
           rooms.joinQuick({
             id: playerId,
+            compact: msg.stream === RACE_STREAM,
             name: msg.name || 'RACER',
             color: msg.color || '#ff3b30',
             carClass: msg.carClass,
@@ -161,6 +165,7 @@ export async function createSupcarServer(opts?: {
           rooms.createRoom(
             {
               id: playerId,
+              compact: msg.stream === RACE_STREAM,
               name: msg.name || 'HOST',
               color: msg.color || '#ff3b30',
               carClass: msg.carClass,
@@ -183,6 +188,7 @@ export async function createSupcarServer(opts?: {
           const result = rooms.joinRoom(
             {
               id: playerId,
+              compact: msg.stream === RACE_STREAM,
               name: msg.name || 'RACER',
               color: msg.color || '#00d4ff',
               carClass: msg.carClass,
@@ -271,6 +277,7 @@ export async function createSupcarServer(opts?: {
             // If socket reconnected after a brief drop or server restart, start a fresh Quick Play race!
             rooms.joinQuick({
               id: playerId,
+              compact: msg.stream === RACE_STREAM,
               name: msg.name || 'RACER',
               color: msg.color || '#ff3b30',
               carClass: msg.carClass,
@@ -281,6 +288,10 @@ export async function createSupcarServer(opts?: {
           }
           break;
         }
+
+        case 'resync':
+          rooms.getRoomByPlayer(playerId)?.resync(playerId);
+          break;
 
         case 'input': {
           const room = rooms.getRoomByPlayer(playerId);

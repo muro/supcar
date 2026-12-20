@@ -8,6 +8,12 @@ import {
   clamp,
   ClientMessage,
   computeBotInput,
+  decodeInput,
+  encodeInput,
+  RACE_STREAM,
+  RacePeer,
+  RaceReader,
+  RaceStream,
   CosmeticLoadout,
   createCarState,
   createInitialGameState,
@@ -188,7 +194,13 @@ async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1800): Pro
   });
 }
 
-interface HostPeerSlot {
+function sendRaceData(dc: RTCDataChannel, payload: string | ArrayBuffer | null): void {
+  // The browser exposes separate send overloads for strings and binary packets.
+  if (typeof payload === 'string') dc.send(payload);
+  else if (payload) dc.send(payload);
+}
+
+interface HostPeerSlot extends RacePeer {
   peerId: string;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
@@ -211,7 +223,8 @@ export class PhoneHostEngine {
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private botCounter = 0;
   private peerCounter = 0;
-  private snapshotCounter = 0;
+  private readonly stream: RaceStream;
+  private readonly batchEvents: GameEvent[] = [];
   private onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
   private onPeerCountChange?: (count: number) => void;
 
@@ -226,6 +239,7 @@ export class PhoneHostEngine {
   }) {
     this.ctx = createSimContext(Date.now() >>> 0);
     this.state = createInitialGameState('WIFI', this.hostPlayerId, opts.config, this.ctx);
+    this.stream = new RaceStream(this.state, this.inputs, this.ctx);
     this.onLocalUpdate = opts.onLocalUpdate;
     this.onPeerCountChange = opts.onPeerCountChange;
 
@@ -308,9 +322,10 @@ export class PhoneHostEngine {
 
   startMatch(): void {
     this.syncBots();
+    const start = { ...this.ctx };
     resetCarsForMatch(this.state, this.ctx);
     this.startLoop();
-    this.broadcastSnapshot();
+    this.broadcastSnapshot(start);
   }
 
   returnToLobby(): void {
@@ -324,7 +339,7 @@ export class PhoneHostEngine {
     const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
     if (!car) return;
     car.ready = !car.ready;
-    this.broadcastSnapshot();
+    this.broadcastSnapshot('ready');
   }
 
   updatePlayer(
@@ -365,6 +380,7 @@ export class PhoneHostEngine {
     const pc = new RTCPeerConnection(iceConfig(online));
     // Lobby joins, player changes and start commands must arrive reliably.
     const dc = pc.createDataChannel('supcar');
+    dc.binaryType = 'arraybuffer';
     const slot: HostPeerSlot = { peerId, pc, dc, connected: false };
     this.pending.set(key, slot);
 
@@ -381,7 +397,9 @@ export class PhoneHostEngine {
     dc.addEventListener('message', (ev) => {
       if (!slot.connected) return;
       try {
-        const msg = JSON.parse(String(ev.data)) as ClientMessage;
+        const msg: ClientMessage = ev.data instanceof ArrayBuffer
+          ? { type: 'input', input: decodeInput(new DataView(ev.data)) }
+          : JSON.parse(String(ev.data));
         this.handlePeerMessage(slot, msg);
       } catch {
         // ignore malformed packet
@@ -438,14 +456,13 @@ export class PhoneHostEngine {
 
   private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
     if (msg.type === 'join_room' || msg.type === 'join_quick') {
+      slot.compact = msg.stream === RACE_STREAM;
       this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass, msg.cosmetics);
-      this.sendToPeer(slot, {
-        type: 'room_joined',
-        roomCode: 'WIFI',
-        playerId: slot.peerId,
-        state: this.state,
-      });
+      slot.joining = true;
       this.broadcastSnapshot();
+    } else if (msg.type === 'resync' && slot.compact) {
+      if (this.state.phase === 'finished') this.sendToPeer(slot, { type: 'state', state: this.state });
+      else slot.needsSync = true;
     } else if (msg.type === 'input' && msg.input) {
       this.inputs.set(slot.peerId, {
         seq: msg.input.seq,
@@ -520,51 +537,44 @@ export class PhoneHostEngine {
   }
 
   private tick(): void {
-    if (this.state.phase === 'lobby') return;
-
-    for (const car of this.state.cars) {
-      if (car.isBot) {
-        this.inputs.set(car.id, computeBotInput(this.state, car, DT));
+    if (this.state.phase === 'lobby' || this.state.phase === 'finished') return;
+    if (!this.peers.size) {
+      // No network work or control quantization for a solo race.
+      for (const car of this.state.cars) {
+        if (car.isBot) this.inputs.set(car.id, computeBotInput(this.state, car, DT));
       }
+      stepSimulation(this.state, this.inputs, this.ctx, DT);
+      this.onLocalUpdate(this.state, this.state.events.splice(0));
+      return;
     }
 
-    stepSimulation(this.state, this.inputs, this.ctx, DT);
-
-    this.snapshotCounter += 1;
-    // Deliver every tick to local renderer cleanly, and 20Hz to connected Wi-Fi peer phones
-    const newEvents = this.state.events.splice(0, this.state.events.length);
-    this.onLocalUpdate(this.state, newEvents);
-
-    if (this.snapshotCounter >= 3 || newEvents.length > 0) {
-      this.snapshotCounter = 0;
-      if (this.peers.size > 0) {
-        // Temporarily attach events for peer broadcast
-        const payload = JSON.stringify({
-          type: 'state',
-          state: { ...this.state, events: newEvents },
-        } satisfies ServerMessage);
-        for (const slot of this.peers.values()) {
-          // Don't build a queue of old snapshots on a slow link.
-          if (slot.dc && slot.dc.readyState === 'open' && slot.dc.bufferedAmount < 96 * 1024) {
-            slot.dc.send(payload);
-          }
-        }
-      }
+    const packet = this.stream.step();
+    const events = this.state.events.splice(0);
+    this.onLocalUpdate(this.state, events);
+    this.batchEvents.push(...events);
+    if (!packet) return;
+    // Legacy peers and guests needing recovery also see the events between updates.
+    this.state.events = this.batchEvents;
+    const deliver = this.stream.delivery(packet);
+    for (const slot of this.peers.values()) {
+      if (slot.dc?.readyState !== 'open' || slot.compact === undefined) continue;
+      sendRaceData(slot.dc, deliver(slot, slot.dc.bufferedAmount));
     }
+    this.batchEvents.length = 0;
+    this.state.events = [];
   }
 
-  private broadcastSnapshot(): void {
-    const newEvents = this.state.events.splice(0, this.state.events.length);
-    this.onLocalUpdate(this.state, newEvents);
-    const payload = JSON.stringify({
-      type: 'state',
-      state: { ...this.state, events: newEvents },
-    } satisfies ServerMessage);
+  private broadcastSnapshot(change?: 'ready' | SimContext): void {
+    const events = this.state.events.splice(0);
+    this.onLocalUpdate(this.state, events);
+    this.state.events = this.batchEvents.concat(events);
+    const announce = this.stream.announcement(change);
     for (const slot of this.peers.values()) {
-      if (slot.dc && slot.dc.readyState === 'open') {
-        slot.dc.send(payload);
-      }
+      if (slot.dc?.readyState !== 'open' || slot.compact === undefined) continue;
+      sendRaceData(slot.dc, announce(slot, slot.peerId));
     }
+    this.batchEvents.length = 0;
+    this.state.events = [];
   }
 
   private sendToPeer(slot: HostPeerSlot, msg: ServerMessage): void {
@@ -622,6 +632,7 @@ export class PhoneHostEngine {
  */
 export class PhoneGuestPeer {
   private pc?: RTCPeerConnection;
+  private readonly reader = new RaceReader(() => this.send({ type: 'resync' }));
   private dc: RTCDataChannel | null = null;
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
@@ -643,6 +654,7 @@ export class PhoneGuestPeer {
     pc.addEventListener('datachannel', (ev) => {
       if (this.pc !== pc) return;
       this.dc = ev.channel;
+      this.dc.binaryType = 'arraybuffer';
       this.dc.addEventListener('open', () => {
         if (this.pc === pc) this.onOpen();
       });
@@ -652,7 +664,8 @@ export class PhoneGuestPeer {
       this.dc.addEventListener('message', (msgEv) => {
         if (this.pc !== pc) return;
         try {
-          this.onMessage(JSON.parse(String(msgEv.data)) as ServerMessage);
+          const message = this.reader.receive(msgEv.data);
+          if (message) this.onMessage(message);
         } catch {
           // ignore
         }
@@ -682,7 +695,9 @@ export class PhoneGuestPeer {
 
   send(msg: ClientMessage): void {
     if (this.dc && this.dc.readyState === 'open') {
-      this.dc.send(JSON.stringify(msg));
+      if (msg.type === 'input' && this.reader.compact) this.dc.send(encodeInput(msg.input));
+      else if (msg.type === 'join_room') this.dc.send(JSON.stringify({ ...msg, stream: RACE_STREAM }));
+      else this.dc.send(JSON.stringify(msg));
     }
   }
 

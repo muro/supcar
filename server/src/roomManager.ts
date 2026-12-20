@@ -1,4 +1,3 @@
-import type WebSocket from 'ws';
 import {
   DEFAULT_LAPS,
   GameModeId,
@@ -6,7 +5,6 @@ import {
   MAX_PLAYERS,
   RoomConfig,
   RoomSummary,
-  ServerMessage,
   TICK_RATE,
   TrackId,
   WeatherSetting,
@@ -95,7 +93,6 @@ export class RoomManager {
       targetRoom.broadcastState();
     }
 
-    this.sendJoined(conn.ws, conn.id, targetRoom);
     return targetRoom;
   }
 
@@ -129,7 +126,7 @@ export class RoomManager {
     room.addHuman(conn);
     this.playerRoom.set(conn.id, code);
 
-    this.sendJoined(conn.ws, conn.id, room);
+    room.broadcastState();
     return room;
   }
 
@@ -146,7 +143,6 @@ export class RoomManager {
     this.leaveCurrentRoom(conn.id);
     room.addHuman(conn);
     this.playerRoom.set(conn.id, room.code);
-    this.sendJoined(conn.ws, conn.id, room);
     room.broadcastState();
     return room;
   }
@@ -161,17 +157,6 @@ export class RoomManager {
     if (isEmpty) {
       this.rooms.delete(code);
     }
-  }
-
-  private sendJoined(ws: WebSocket, playerId: string, room: GameRoom): void {
-    if (ws.readyState !== 1) return;
-    const msg: ServerMessage = {
-      type: 'room_joined',
-      roomCode: room.code,
-      playerId,
-      state: room.state,
-    };
-    ws.send(JSON.stringify(msg));
   }
 
   private generateCode(): string {

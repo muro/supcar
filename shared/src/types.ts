@@ -797,6 +797,7 @@ export type ClientMessage =
   | { type: 'list_rooms' }
   | {
       type: 'join_quick';
+      stream?: number;
       name: string;
       color: string;
       carClass?: CarClassId;
@@ -804,6 +805,7 @@ export type ClientMessage =
     }
   | {
       type: 'create_room';
+      stream?: number;
       name: string;
       color: string;
       carClass?: CarClassId;
@@ -817,6 +819,7 @@ export type ClientMessage =
     }
   | {
       type: 'join_room';
+      stream?: number;
       code: string;
       name: string;
       color: string;
@@ -845,11 +848,13 @@ export type ClientMessage =
   | { type: 'start_match' }
   | {
       type: 'rematch';
+      stream?: number;
       name?: string;
       color?: string;
       carClass?: CarClassId;
       cosmetics?: Partial<CosmeticLoadout>;
     }
+  | { type: 'resync' }
   | { type: 'input'; input: PlayerInput }
   | { type: 'ping'; t: number };
 

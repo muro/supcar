@@ -12,7 +12,7 @@ Open [SUPCAR](https://aidistillery.dev/supcar/) on each phone. The host phone al
 2. On a site with the pairing service enabled, the host sees a six-character code. For five players, have the other four tap **Join Lobby** and enter that same code.
 3. Check the list of racers, tap **Ready Up** on each phone, then tap **Start Race** on the host.
 
-The code needs internet access and expires after ten minutes or when the race starts. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race. The host sends updates to each guest, so mobile data use can be substantial. Returning to the lobby gives the host a new code.
+The code needs internet access and expires after ten minutes or when the race starts. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race. Returning to the lobby gives the host a new code.
 
 **Offline pairing** works on the same Wi-Fi once the game has loaded. The host taps **Offline QR**. One guest at a time taps **Join Lobby** and **Pair offline with QR**, scans the host's invite, then shows the reply QR to the host to scan. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
 
@@ -32,6 +32,14 @@ For local development with hot reload:
 ```bash
 npm run dev
 ```
+
+### How much data does a race use?
+
+Run `npm run benchmark:network` to compare both formats over the same minute of five-player racing. The host averaged 7.6 bytes per physics frame per guest, or 22.8 bytes per update at 20 updates per second. One guest sent 7 bytes per control message at 30 messages per second. That adds up to about 109 KB sent by the host and 13 KB sent by each guest per minute. These numbers count game messages only. Setup, recovery, network headers and retransmissions add to mobile data use.
+
+The host decides which inputs apply each frame. Each phone starts with the same grid and random seed, then runs the same physics and bot decisions. Phones compare the results twice a second and at the finish. If a guest falls behind or disagrees, the host sends that guest a fresh copy of the race. Updates stop at the results screen.
+
+Reload every phone before joining. Older clients can still play using larger JSON messages. When changing the simulation or message format, bump `RACE_STREAM` in `shared/src/raceStream.ts` so incompatible versions use that fallback.
 
 ### Phone pairing service
 

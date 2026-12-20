@@ -14,7 +14,8 @@
     "start": "node server/dist/index.js",
     "typecheck": "npm run build -w @supcar/shared && npm run typecheck -w @supcar/server && npm run typecheck -w @supcar/client",
     "export:toybox": "node --import tsx client/scripts/export-toybox.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "benchmark:network": "node --import tsx client/scripts/benchmark-network.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

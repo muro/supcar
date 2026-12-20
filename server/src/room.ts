@@ -6,12 +6,13 @@ import {
   CarClassId,
   CarState,
   clamp,
-  computeBotInput,
+  DT,
+  RacePeer,
+  RaceStream,
   CosmeticLoadout,
   createCarState,
   createInitialGameState,
   createSimContext,
-  DT,
   GAME_MODES,
   GameState,
   MAX_PLAYERS,
@@ -24,11 +25,10 @@ import {
   ServerMessage,
   SimContext,
   SPAWN_SHIELD_TIME,
-  stepSimulation,
   TRACKS,
 } from '@supcar/shared';
 
-export interface PlayerConn {
+export interface PlayerConn extends RacePeer {
   id: string;
   name: string;
   color: string;
@@ -46,12 +46,13 @@ export class GameRoom {
   private readonly clients = new Map<string, PlayerConn>();
   private readonly inputs = new Map<string, PlayerInput>();
   private botCounter = 0;
-  private snapshotCounter = 0;
+  private readonly stream: RaceStream;
 
   constructor(code: string, hostId: string, config: RoomConfig) {
     this.code = code;
     this.ctx = createSimContext((Date.now() ^ code.charCodeAt(0)) >>> 0);
     this.state = createInitialGameState(code, hostId, config, this.ctx);
+    this.stream = new RaceStream(this.state, this.inputs, this.ctx);
   }
 
   get humanCount(): number {
@@ -85,6 +86,7 @@ export class GameRoom {
     conn.name = cleanName;
     conn.color = color;
 
+    conn.joining = true;
     this.clients.set(conn.id, conn);
 
     // If full with bots, evict one bot to make space for this human
@@ -190,8 +192,9 @@ export class GameRoom {
     if (this.state.phase !== 'lobby' && this.state.phase !== 'finished') return false;
 
     this.syncBots();
+    const start = { ...this.ctx };
     resetCarsForMatch(this.state, this.ctx);
-    this.broadcastState();
+    this.broadcastState(start);
     return true;
   }
 
@@ -200,7 +203,7 @@ export class GameRoom {
     const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
     if (!car) return false;
     car.ready = !car.ready;
-    this.broadcastState();
+    this.broadcastState('ready');
     return true;
   }
 
@@ -258,45 +261,43 @@ export class GameRoom {
     });
   }
 
-  tick(): void {
-    if (this.state.phase === 'lobby') return;
-
-    // Generate AI inputs for all bots
-    for (const car of this.state.cars) {
-      if (car.isBot) {
-        this.inputs.set(car.id, computeBotInput(this.state, car, DT));
-      }
-    }
-
-    stepSimulation(this.state, this.inputs, this.ctx, DT);
-
-    // Auto-rematch in public rooms after post-match timer expires
-    if (this.state.phase === 'finished' && this.state.phaseTimer <= 0 && this.state.config.isPublic) {
-      // Rotate track on public rematch for variety
-      const raceTracks = ['amiga_circuit', 'drawbridge_gorge', 'slag_foundry', 'crossroads_brawl'] as const;
-      const idx = raceTracks.indexOf(this.state.config.trackId as (typeof raceTracks)[number]);
-      if (idx >= 0) {
-        this.state.config.trackId = raceTracks[(idx + 1) % raceTracks.length];
-      }
-      resetCarsForMatch(this.state, this.ctx);
-    }
-
-    // Broadcast snapshots at 20Hz (every 3rd 60Hz tick)
-    this.snapshotCounter += 1;
-    if (this.snapshotCounter >= 3) {
-      this.snapshotCounter = 0;
-      this.broadcastState();
-    }
+  resync(playerId: string): void {
+    const conn = this.clients.get(playerId);
+    if (!conn?.compact) return;
+    if (this.state.phase === 'finished') this.sendTo(playerId, { type: 'state', state: this.state });
+    else conn.needsSync = true;
   }
 
-  broadcastState(): void {
-    const payload = JSON.stringify({ type: 'state', state: this.state } satisfies ServerMessage);
-    for (const conn of this.clients.values()) {
-      if (conn.ws.readyState === 1) {
-        conn.ws.send(payload);
+  tick(): void {
+    if (this.state.phase === 'lobby') return;
+    if (this.state.phase === 'finished') {
+      // Public rooms retain their automatic rematch without streaming the results screen.
+      if (!this.state.config.isPublic) return;
+      this.state.phaseTimer -= DT;
+      if (this.state.phaseTimer <= 0) {
+        const raceTracks = ['amiga_circuit', 'drawbridge_gorge', 'slag_foundry', 'crossroads_brawl'] as const;
+        const idx = raceTracks.indexOf(this.state.config.trackId as (typeof raceTracks)[number]);
+        if (idx >= 0) this.state.config.trackId = raceTracks[(idx + 1) % raceTracks.length];
+        this.startMatch();
       }
+      return;
     }
-    // Clear ephemeral events after delivering to all clients
+    const packet = this.stream.step();
+    if (!packet) return;
+    const deliver = this.stream.delivery(packet);
+    for (const conn of this.clients.values()) {
+      if (conn.ws.readyState !== 1) continue;
+      const payload = deliver(conn, conn.ws.bufferedAmount);
+      if (payload) conn.ws.send(payload);
+    }
+    this.state.events.length = 0;
+  }
+
+  broadcastState(change?: 'ready' | SimContext): void {
+    const announce = this.stream.announcement(change);
+    for (const conn of this.clients.values()) {
+      if (conn.ws.readyState === 1) conn.ws.send(announce(conn, conn.id));
+    }
     this.state.events.length = 0;
   }
 

@@ -2,6 +2,9 @@ import {
   CarClassId,
   CarState,
   ClientMessage,
+  encodeInput,
+  RACE_STREAM,
+  RaceReader,
   CosmeticLoadout,
   GameEvent,
   GameState,
@@ -32,6 +35,7 @@ export interface NetworkCallbacks {
 
 export class NetworkClient {
   private ws: WebSocket | null = null;
+  private lanReader?: RaceReader;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly callbacks: NetworkCallbacks;
   private seenEventId = 0;
@@ -67,6 +71,9 @@ export class NetworkClient {
       wsUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(wsUrl.href);
       this.ws = ws;
+      ws.binaryType = 'arraybuffer';
+      const reader = new RaceReader(() => ws.send(JSON.stringify({ type: 'resync' })));
+      this.lanReader = reader;
 
       ws.addEventListener('open', () => {
         this.serverAvailable = true;
@@ -78,7 +85,9 @@ export class NetworkClient {
       ws.addEventListener('message', (ev) => {
         let msg: ServerMessage;
         try {
-          msg = JSON.parse(String(ev.data)) as ServerMessage;
+          const decoded = reader.receive(ev.data);
+          if (!decoded) return;
+          msg = decoded;
         } catch {
           return;
         }
@@ -299,7 +308,10 @@ export class NetworkClient {
     }
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
+      if (msg.type === 'input' && this.lanReader?.compact) this.ws.send(encodeInput(msg.input));
+      else if (msg.type === 'join_room' || msg.type === 'join_quick' || msg.type === 'create_room' || msg.type === 'rematch') {
+        this.ws.send(JSON.stringify({ ...msg, stream: RACE_STREAM }));
+      } else this.ws.send(JSON.stringify(msg));
     }
   }
 

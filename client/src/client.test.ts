@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCarState, createInitialGameState, createSimContext, TRACKS } from '@supcar/shared';
+import { createCarState, createInitialGameState, createSimContext, RACE_STREAM, TRACKS } from '@supcar/shared';
 import { addCameraImpulse, cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
 import { RaceResolution } from './resolution.js';
 import { generateQrMatrix, renderQrSvg } from './qr.js';
@@ -151,6 +151,7 @@ describe('SUPCAR client systems', () => {
 
   it('starts a five-player race after four overlapping phone invites, with no bots', async () => {
     const channels: EventTarget[] = [];
+    const sent: (string | ArrayBuffer)[][] = [];
     class Peer extends EventTarget {
       iceGatheringState = 'complete';
       localDescription = { sdp: [
@@ -160,7 +161,12 @@ describe('SUPCAR client systems', () => {
         'a=candidate:1 1 udp 2122260223 phone.local 54321 typ host',
       ].join('\r\n') };
       createDataChannel() {
-        const channel = Object.assign(new EventTarget(), { readyState: 'open', send: vi.fn(), close: vi.fn() });
+        const messages: (string | ArrayBuffer)[] = [];
+        sent.push(messages);
+        const channel = Object.assign(new EventTarget(), {
+          readyState: 'open', bufferedAmount: 0,
+          send: (message: string | ArrayBuffer) => messages.push(message), close: vi.fn(),
+        });
         channels.push(channel);
         return channel;
       }
@@ -182,15 +188,28 @@ describe('SUPCAR client systems', () => {
         const answer = packSdpSignal('answer', unpackSdpSignal(offers[i]).sdp);
         await host.acceptAnswerCode(answer, name);
         channels[i].dispatchEvent(new Event('open'));
-        const data = JSON.stringify({ type: 'join_room', code: 'WIFI', name, color: '#ff3b30' });
+        const data = JSON.stringify({ type: 'join_room', stream: i ? RACE_STREAM : undefined, code: 'WIFI', name, color: '#ff3b30' });
         channels[i].dispatchEvent(new MessageEvent('message', { data }));
       }
+      vi.useFakeTimers();
       host.startMatch();
       expect(host.connectedPeerCount).toBe(4);
       expect(host.state.cars.map(car => car.name).sort()).toEqual(['ANNA', 'BEN', 'CLEO', 'DAN', 'HOST']);
       expect(host.state.cars.some(car => car.isBot)).toBe(false);
+      vi.advanceTimersByTime(3300);
+      expect(host.state.phase).toBe('racing');
+      expect(typeof sent[0].at(-1)).toBe('string');
+      for (const messages of sent.slice(1)) expect(messages.at(-1)).toBeInstanceOf(ArrayBuffer);
+      host.state.phaseTimer = 0;
+      host.state.cars[0].score = 500;
+      vi.advanceTimersByTime(20);
+      expect(host.state.phase).toBe('finished');
+      const counts = sent.map(messages => messages.length);
+      vi.advanceTimersByTime(10000);
+      expect(sent.map(messages => messages.length)).toEqual(counts);
     } finally {
       host.stop();
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });
