@@ -10,6 +10,8 @@ import {
   computeBotInput,
   decodeInput,
   encodeInput,
+  InputSchedule,
+  RemoteControls,
   RACE_STREAM,
   RacePeer,
   RaceReader,
@@ -37,6 +39,7 @@ import {
 } from '@supcar/shared';
 
 const P2P_BOT_CLASSES: CarClassId[] = ['bike', 'chariot', 'heavy', 'light', 'balanced'];
+const STEERING_CHANNEL = 'supcar-steering';
 
 export interface CompactSignalPayload {
   t: 'o' | 'a';
@@ -204,6 +207,8 @@ interface HostPeerSlot extends RacePeer {
   peerId: string;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
+  steering?: RTCDataChannel;
+  controls?: RemoteControls;
   connected: boolean;
 }
 
@@ -454,9 +459,32 @@ export class PhoneHostEngine {
     await slot.pc.setRemoteDescription({ type: 'answer', sdp });
   }
 
+  private openSteeringChannel(slot: HostPeerSlot): void {
+    if (slot.steering) return;
+    try {
+      const channel = slot.pc.createDataChannel(STEERING_CHANNEL, { ordered: false, maxRetransmits: 0 });
+      slot.steering = channel;
+      channel.binaryType = 'arraybuffer';
+      channel.addEventListener('message', (ev) => {
+        if (!slot.connected || !(ev.data instanceof ArrayBuffer)) return;
+        try {
+          slot.controls?.receive(decodeInput(new DataView(ev.data)), 'steering');
+        } catch {
+          // Never accept commands or malformed input on this channel.
+        }
+      });
+    } catch {
+      // Guests use the reliable channel until a steering channel opens.
+    }
+  }
+
   private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
     if (msg.type === 'join_room' || msg.type === 'join_quick') {
       slot.compact = msg.stream === RACE_STREAM;
+      if (slot.compact && msg.type === 'join_room' && msg.steeringChannel) {
+        slot.controls ??= new RemoteControls();
+        this.openSteeringChannel(slot);
+      }
       this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass, msg.cosmetics);
       slot.joining = true;
       this.broadcastSnapshot();
@@ -464,14 +492,16 @@ export class PhoneHostEngine {
       if (this.state.phase === 'finished') this.sendToPeer(slot, { type: 'state', state: this.state });
       else slot.needsSync = true;
     } else if (msg.type === 'input' && msg.input) {
-      this.inputs.set(slot.peerId, {
+      const input = {
         seq: msg.input.seq,
         steer: clamp(msg.input.steer, -1, 1),
         throttle: clamp(msg.input.throttle, -1, 1),
         fire: Boolean(msg.input.fire),
         boost: Boolean(msg.input.boost),
         horn: Boolean(msg.input.horn),
-      });
+      };
+      if (slot.controls) slot.controls.receive(input, 'reliable');
+      else this.inputs.set(slot.peerId, input);
     } else if (msg.type === 'toggle_ready') {
       this.toggleReady(slot.peerId);
     } else if (msg.type === 'update_player') {
@@ -548,6 +578,10 @@ export class PhoneHostEngine {
       return;
     }
 
+    for (const slot of this.peers.values()) {
+      const input = slot.controls?.take();
+      if (input) this.inputs.set(slot.peerId, input);
+    }
     const packet = this.stream.step();
     const events = this.state.events.splice(0);
     this.onLocalUpdate(this.state, events);
@@ -634,6 +668,8 @@ export class PhoneGuestPeer {
   private pc?: RTCPeerConnection;
   private readonly reader = new RaceReader(() => this.send({ type: 'resync' }));
   private dc: RTCDataChannel | null = null;
+  private steering?: RTCDataChannel;
+  private readonly schedule = new InputSchedule();
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
   private onClose: () => void;
@@ -653,6 +689,11 @@ export class PhoneGuestPeer {
     const pc = this.pc = new RTCPeerConnection(iceConfig(online));
     pc.addEventListener('datachannel', (ev) => {
       if (this.pc !== pc) return;
+      if (ev.channel.label === STEERING_CHANNEL) {
+        this.steering = ev.channel;
+        return;
+      }
+      if (ev.channel.label !== 'supcar') return;
       this.dc = ev.channel;
       this.dc.binaryType = 'arraybuffer';
       this.dc.addEventListener('open', () => {
@@ -665,6 +706,9 @@ export class PhoneGuestPeer {
         if (this.pc !== pc) return;
         try {
           const message = this.reader.receive(msgEv.data);
+          if (message?.type === 'state' && (message.state.phase === 'lobby' || message.state.phase === 'finished')) {
+            this.schedule.reset();
+          }
           if (message) this.onMessage(message);
         } catch {
           // ignore
@@ -695,15 +739,25 @@ export class PhoneGuestPeer {
 
   send(msg: ClientMessage): void {
     if (this.dc && this.dc.readyState === 'open') {
-      if (msg.type === 'input' && this.reader.compact) this.dc.send(encodeInput(msg.input));
-      else if (msg.type === 'join_room') this.dc.send(JSON.stringify({ ...msg, stream: RACE_STREAM }));
-      else this.dc.send(JSON.stringify(msg));
+      if (msg.type === 'input') {
+        const route = this.schedule.next(msg.input, performance.now());
+        if (!route) return;
+        if (!this.reader.compact) this.dc.send(JSON.stringify(msg));
+        else if (route === 'steering' && this.steering?.readyState === 'open') {
+          this.steering.send(encodeInput(msg.input));
+        } else this.dc.send(encodeInput(msg.input));
+      } else if (msg.type === 'join_room') {
+        this.dc.send(JSON.stringify({ ...msg, stream: RACE_STREAM, steeringChannel: true }));
+      } else this.dc.send(JSON.stringify(msg));
     }
   }
 
   close(): void {
     const pc = this.pc;
     this.pc = undefined;
+    this.schedule.reset();
+    this.steering?.close();
+    this.steering = undefined;
     this.dc?.close();
     this.dc = null;
     pc?.close();

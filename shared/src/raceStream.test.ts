@@ -117,6 +117,22 @@ describe('Compact race updates', () => {
     expect(reader.receive(batch())).toMatchObject({ type: 'state', state: { tick: 33 } });
   });
 
+  it.each(['x', 'y', 'angle', 'vx', 'vy', 'speed'] as const)('detects and repairs drift in %s at frame 30', key => {
+    const { reader, peer, state, start, stream, resync, batch } = setup();
+    reader.receive(start());
+    // Introduce a mismatch while the countdown keeps the cars still.
+    state.cars[3][key] += 0.125;
+    while (state.tick < 27) expect(reader.receive(batch())).toBeTruthy();
+    expect(resync).not.toHaveBeenCalled();
+    expect(reader.receive(batch())).toBeNull();
+    expect(state.tick).toBe(30);
+    expect(resync).toHaveBeenCalledTimes(1);
+    peer.needsSync = true;
+    const correction = stream.delivery(batch())(peer, 0)!;
+    expect(reader.receive(correction)).toEqual({ type: 'state', state });
+    expect(reader.receive(batch())).toEqual({ type: 'state', state });
+  });
+
   it('only sends a recovery snapshot to the guest who fell behind', () => {
     const { reader, stream, peer, state, inputs, start, batch } = setup();
     const other = new RaceReader(() => { throw new Error('Unnecessary resync'); });

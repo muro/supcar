@@ -2,7 +2,9 @@ import {
   CarClassId,
   CarState,
   ClientMessage,
+  DT,
   encodeInput,
+  InputSchedule,
   RACE_STREAM,
   RaceReader,
   CosmeticLoadout,
@@ -36,6 +38,7 @@ export interface NetworkCallbacks {
 export class NetworkClient {
   private ws: WebSocket | null = null;
   private lanReader?: RaceReader;
+  private readonly lanSchedule = new InputSchedule();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly callbacks: NetworkCallbacks;
   private seenEventId = 0;
@@ -268,6 +271,7 @@ export class NetworkClient {
     this.prevState = null;
     this.predictedCar = null;
     this.pendingInputs = [];
+    this.lanSchedule.reset();
     this.mode = 'ws';
     this.callbacks.onPeerCountChange(0);
   }
@@ -308,8 +312,11 @@ export class NetworkClient {
     }
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      if (msg.type === 'input' && this.lanReader?.compact) this.ws.send(encodeInput(msg.input));
-      else if (msg.type === 'join_room' || msg.type === 'join_quick' || msg.type === 'create_room' || msg.type === 'rematch') {
+      if (msg.type === 'input') {
+        if (!this.lanSchedule.next(msg.input, performance.now())) return;
+        if (this.lanReader?.compact) this.ws.send(encodeInput(msg.input));
+        else this.ws.send(JSON.stringify(msg));
+      } else if (msg.type === 'join_room' || msg.type === 'join_quick' || msg.type === 'create_room' || msg.type === 'rematch') {
         this.ws.send(JSON.stringify({ ...msg, stream: RACE_STREAM }));
       } else this.ws.send(JSON.stringify(msg));
     }
@@ -474,6 +481,8 @@ export class NetworkClient {
         this.callbacks.onRoomList(msg.rooms);
         break;
       case 'room_joined':
+        this.lanSchedule.reset();
+        this.pendingInputs = [];
         this.mode = source;
         this.playerId = msg.playerId;
         this.seenEventId = 0;
@@ -519,7 +528,21 @@ export class NetworkClient {
         this.predictedCar = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
         this.pendingInputs = [];
       } else {
-        // Drop inputs already processed by the server, then replay only unacked inputs
+        // When a control is held, one input number covers many physics frames.
+        // Retire their elapsed time too, or we predict the same acceleration twice.
+        const previous = this.prevState.cars.find(c => c.id === this.playerId);
+        if (previous?.lastInputSeq === serverCar.lastInputSeq && this.prevState.phase === 'racing') {
+          let elapsed = (state.tick - this.prevState.tick) * DT;
+          while (elapsed > 1e-8 && this.pendingInputs.length) {
+            const oldest = this.pendingInputs[0];
+            if (oldest.dt > elapsed + 1e-8) {
+              oldest.dt -= elapsed;
+              break;
+            }
+            elapsed -= oldest.dt;
+            this.pendingInputs.shift();
+          }
+        }
         this.pendingInputs = this.pendingInputs.filter((p) => p.input.seq > serverCar.lastInputSeq);
         const replayed: CarState = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
         const track = TRACKS[state.config.trackId];

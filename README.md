@@ -35,9 +35,11 @@ npm run dev
 
 ### How much data does a race use?
 
-Run `npm run benchmark:network` to compare both formats over the same minute of five-player racing. The host averaged 7.6 bytes per physics frame per guest, or 22.8 bytes per update at 20 updates per second. One guest sent 7 bytes per control message at 30 messages per second. That adds up to about 109 KB sent by the host and 13 KB sent by each guest per minute. These numbers count game messages only. Setup, recovery, network headers and retransmissions add to mobile data use.
+Run `npm run benchmark:network` to compare both formats over the same minute of five-player racing. The host averaged 7.6 bytes per physics frame per guest, or 22.9 bytes per update at 20 updates per second. Each guest sent 7 bytes per control message. That adds up to about 110 KB sent by the host and 9 KB sent by each guest per minute in this test. These numbers count game messages only. Setup, recovery, network headers and retransmissions add to mobile data use.
 
-The host decides which inputs apply each frame. Each phone starts with the same grid and random seed, then runs the same physics and bot decisions. Phones compare the results twice a second and at the finish. If a guest falls behind or disagrees, the host sends that guest a fresh copy of the race. Updates stop at the results screen.
+Guests send changes to steering and throttle up to about 30 times a second. Holding the same controls sends a refresh every 200 ms. When both phones support it, steering uses a second WebRTC channel where newer readings can overtake older ones. Each reading includes both axes. Button presses, releases, refreshes and host race updates always use reliable delivery.
+
+The host decides which inputs apply each frame. Each phone starts with the same grid and random seed, then runs the same physics and bot decisions. Every 30 physics frames and at the finish, the host includes a four-byte checksum covering the world, including car positions, headings, velocities and speeds. Guests check it at the matching frame, even when updates arrive late. If a guest misses a race update or gets a different result, the host sends that guest a fresh copy of the race. Updates stop at the results screen.
 
 Reload every phone before joining. Older clients can still play using larger JSON messages. When changing the simulation or message format, bump `RACE_STREAM` in `shared/src/raceStream.ts` so incompatible versions use that fallback.
 

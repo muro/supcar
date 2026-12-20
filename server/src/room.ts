@@ -9,6 +9,7 @@ import {
   DT,
   RacePeer,
   RaceStream,
+  RemoteControls,
   CosmeticLoadout,
   createCarState,
   createInitialGameState,
@@ -29,6 +30,7 @@ import {
 } from '@supcar/shared';
 
 export interface PlayerConn extends RacePeer {
+  controls?: RemoteControls;
   id: string;
   name: string;
   color: string;
@@ -87,6 +89,7 @@ export class GameRoom {
     conn.color = color;
 
     conn.joining = true;
+    if (conn.compact) conn.controls = new RemoteControls();
     this.clients.set(conn.id, conn);
 
     // If full with bots, evict one bot to make space for this human
@@ -250,15 +253,18 @@ export class GameRoom {
   }
 
   setInput(playerId: string, input: PlayerInput): void {
-    if (!this.clients.has(playerId)) return;
-    this.inputs.set(playerId, {
+    const conn = this.clients.get(playerId);
+    if (!conn) return;
+    const sample = {
       seq: Number.isFinite(input.seq) ? input.seq : 0,
       steer: clamp(Number(input.steer) || 0, -1, 1),
       throttle: clamp(Number(input.throttle) || 0, -1, 1),
       fire: Boolean(input.fire),
       boost: Boolean(input.boost),
       horn: Boolean(input.horn),
-    });
+    };
+    if (conn.controls) conn.controls.receive(sample, 'reliable');
+    else this.inputs.set(playerId, sample);
   }
 
   resync(playerId: string): void {
@@ -281,6 +287,10 @@ export class GameRoom {
         this.startMatch();
       }
       return;
+    }
+    for (const conn of this.clients.values()) {
+      const input = conn.controls?.take();
+      if (input) this.inputs.set(conn.id, input);
     }
     const packet = this.stream.step();
     if (!packet) return;

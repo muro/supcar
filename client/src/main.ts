@@ -1663,7 +1663,6 @@ function bootstrap(): void {
 
   // --- MAIN 60FPS+ RENDER & INPUT LOOP ---
   let lastFrameMs = performance.now();
-  let lastInputSentMs = 0;
   let lastBackdropMs = 0;
 
   const tickFrame = (nowMs: number) => {
@@ -1694,12 +1693,8 @@ function bootstrap(): void {
       const playerInput = input.poll(isRacing, currentCar?.angle ?? 0, dt);
       net.predictLocalStep(playerInput, dt);
 
-      // Send input at 60Hz to phone host or ~30Hz over WS/P2P
-      const sendInterval = net.mode === 'phone_host' ? 0 : 32;
-      if (nowMs - lastInputSentMs >= sendInterval) {
-        lastInputSentMs = nowMs;
-        net.send({ type: 'input', input: playerInput });
-      }
+      // Check for button edges every frame. The transport throttles steering.
+      net.send({ type: 'input', input: playerInput });
     }
 
     // Update anchored Direct Stick puck & tilt gauge visual feedback

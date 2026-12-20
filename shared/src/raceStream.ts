@@ -1,12 +1,13 @@
+import { buttonFlags, makeControls, quantizeAxis } from './controls.js';
 import { computeBotInput } from './bots.js';
 import {
-  clamp, createCarState, createInitialGameState, createSimContext, resetCarsForMatch,
+  createCarState, createInitialGameState, createSimContext, resetCarsForMatch,
   stepSimulation, type SimContext,
 } from './physics.js';
 import { TRACKS } from './tracks.js';
 import { DT, MAX_PLAYERS, type CarState, type GameState, type PlayerInput, type ServerMessage } from './types.js';
 
-// Both transports are reliable and ordered. Change this version when replay rules change.
+// Host race updates require reliable, ordered delivery. Change this version when replay rules change.
 export const RACE_STREAM = 1;
 const BATCH = 3;
 const HEADER = 5; // batch length + host tick
@@ -14,39 +15,10 @@ const COUNT_MASK = 3;
 const CHECK = 8;
 const MAGIC = 0xa0;
 const READY = 0xc0; // Low six bits are the ready flags in roster order.
-const BUTTONS = 7;
 const STEER = 8;
 const THROTTLE = 16;
 const ABSOLUTE = 7;
 const MAX_BYTES = HEADER + BATCH * (1 + MAX_PLAYERS * 7) + 4;
-
-function axis(value: number): number {
-  return Math.round(clamp(Number(value) || 0, -1, 1) * 127);
-}
-
-function buttons(input: PlayerInput): number {
-  return (input.fire ? 1 : 0) | (input.boost ? 2 : 0) | (input.horn ? 4 : 0);
-}
-
-function controls(seq: number, steer: number, throttle: number, flags: number): PlayerInput {
-  return { seq, steer, throttle, fire: !!(flags & 1), boost: !!(flags & 2), horn: !!(flags & 4) };
-}
-
-// Guest to host. Preserve the input number for client-side steering prediction.
-export function encodeInput(input: PlayerInput): ArrayBuffer {
-  const data = new DataView(new ArrayBuffer(7));
-  data.setUint32(0, input.seq, true);
-  data.setInt8(4, axis(input.steer));
-  data.setInt8(5, axis(input.throttle));
-  data.setUint8(6, buttons(input));
-  return data.buffer;
-}
-
-export function decodeInput(data: DataView): PlayerInput {
-  if (data.byteLength !== 7 || data.getUint8(6) > BUTTONS || data.getInt8(4) === -128 ||
-      data.getInt8(5) === -128) throw new Error('Invalid driving input');
-  return controls(data.getUint32(0, true), data.getInt8(4) / 127, data.getInt8(5) / 127, data.getUint8(6));
-}
 
 function simulate(state: GameState, inputs: Map<string, PlayerInput>, ctx: SimContext): void {
   for (const car of state.cars) {
@@ -164,14 +136,14 @@ export class RaceStream {
       const input = inputs.get(car.id);
       if (!input) continue;
       const prev = previous.get(car.id);
-      const steer = axis(input.steer);
-      const throttle = axis(input.throttle);
+      const steer = quantizeAxis(input.steer);
+      const throttle = quantizeAxis(input.throttle);
       const seq = input.seq >>> 0;
-      const flags = buttons(input);
+      const flags = buttonFlags(input);
       const delta = prev ? seq - prev.seq : ABSOLUTE;
       const seqCode = delta >= 0 && delta < ABSOLUTE ? delta : ABSOLUTE;
       const axes = (prev?.steer === steer / 127 ? 0 : STEER) | (prev?.throttle === throttle / 127 ? 0 : THROTTLE);
-      if (!delta && !axes && prev && buttons(prev) === flags) {
+      if (!delta && !axes && prev && buttonFlags(prev) === flags) {
         inputs.set(car.id, prev);
         continue;
       }
@@ -185,7 +157,7 @@ export class RaceStream {
       }
       if (axes & STEER) data.setInt8(this.offset++, steer);
       if (axes & THROTTLE) data.setInt8(this.offset++, throttle);
-      const applied = controls(seq, steer / 127, throttle / 127, flags);
+      const applied = makeControls(seq, steer / 127, throttle / 127, flags);
       previous.set(car.id, applied);
       inputs.set(car.id, applied);
     }
@@ -293,7 +265,7 @@ export class RaceReader {
         if (delta === ABSOLUTE) offset += 4;
         const steer = flags & STEER ? data.getInt8(offset++) / 127 : prev?.steer ?? 0;
         const throttle = flags & THROTTLE ? data.getInt8(offset++) / 127 : prev?.throttle ?? 0;
-        inputs.set(id, controls(seq, steer, throttle, flags));
+        inputs.set(id, makeControls(seq, steer, throttle, flags));
       }
       simulate(state, inputs, ctx);
     }

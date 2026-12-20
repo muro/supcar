@@ -820,6 +820,7 @@ export type ClientMessage =
   | {
       type: 'join_room';
       stream?: number;
+      steeringChannel?: boolean;
       code: string;
       name: string;
       color: string;

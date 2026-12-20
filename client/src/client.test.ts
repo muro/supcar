@@ -1,11 +1,57 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCarState, createInitialGameState, createSimContext, RACE_STREAM, TRACKS } from '@supcar/shared';
+import {
+  createCarState, createInitialGameState, createSimContext, DT, RACE_STREAM, stepSingleCarMovement, TRACKS,
+} from '@supcar/shared';
+import { NetworkClient } from './network.js';
 import { addCameraImpulse, cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
 import { RaceResolution } from './resolution.js';
 import { generateQrMatrix, renderQrSvg } from './qr.js';
 import { packSdpSignal, PhoneHostEngine, unpackSdpSignal } from './p2p.js';
 
 describe('SUPCAR client systems', () => {
+  it('never replays already simulated time during a long held throttle', () => {
+    let socket: EventTarget;
+    class Socket extends EventTarget {
+      constructor() { super(); socket = this; }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    vi.stubGlobal('window', { location: new URL('http://localhost/') });
+    try {
+      const net = new NetworkClient({
+        onRoomList: vi.fn(), onRoomJoined: vi.fn(), onServerStatus: vi.fn(), onPeerCountChange: vi.fn(),
+        onPhoneCode: vi.fn(), onPairingStatus: vi.fn(), onError: vi.fn(), onState: vi.fn(),
+      });
+      net.connect();
+      const state = createInitialGameState('WIFI', 'p1', {
+        trackId: 'amiga_circuit', mode: 'race', botCount: 0, weather: 'clear', isPublic: false,
+      }, createSimContext(4519));
+      const track = TRACKS[state.config.trackId];
+      const car = createCarState({ id: 'p1', name: 'A', color: '#fff', isBot: false, slotIndex: 0, track });
+      state.cars.push(car);
+      state.phase = 'racing';
+      const receive = (type: string) => socket.dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({ type, state, playerId: 'p1', roomCode: state.roomCode }),
+      }));
+      receive('room_joined');
+      receive('state');
+      for (let seq = 1; seq <= 120; seq++) {
+        const input = { seq, steer: 0, throttle: 1, boost: false, fire: false };
+        net.predictLocalStep(input, DT);
+        stepSingleCarMovement(car, input, track, DT);
+        state.tick++;
+        if (seq % 12 === 0) car.lastInputSeq = seq;
+        if (seq % 3 === 0) {
+          receive('state');
+          expect(net.predictedCar?.x).toBeCloseTo(car.x, 6);
+          expect(net.predictedCar?.y).toBeCloseTo(car.y, 6);
+          expect(net.predictedCar?.vx).toBeCloseTo(car.vx, 6);
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps all four screen corners inside the world bounds during camera shake and tilt', () => {
     const camera = { ...createCamera(640, 420), zoom: 0.64, shakeX: -24, shakeY: 14, tiltRad: 0.075 };
     const bounds = cameraBounds(camera, 390, 844);
