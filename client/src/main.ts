@@ -691,6 +691,15 @@ function bootstrap(): void {
       }
     },
     onRoomList: (rooms) => renderRoomList(rooms),
+    onPairingStatus: (message, alert = '') => {
+      if (net.mode === 'phone_guest') joinStatus.textContent = message;
+      else {
+        byId('phone-usage').textContent = message;
+        byId('phone-details').hidden = !message;
+        byId('phone-alert').textContent = alert;
+        byId('phone-alert').hidden = !alert;
+      }
+    },
     onPhoneCode: code => {
       phoneCode = code;
       if (net.latestState?.phase === 'lobby') showPhoneCode();
@@ -730,7 +739,7 @@ function bootstrap(): void {
     onPeerCountChange: (count) => {
       if (net.mode === 'phone_host') {
         p2pStatus.textContent =
-          count > 0 ? `${count} phone(s) linked over local Wi-Fi!` : '';
+          count > 0 ? `${count} phone(s) linked!` : '';
         if (net.latestState) syncScreens(net.latestState);
       }
     },
@@ -750,7 +759,7 @@ function bootstrap(): void {
     roomCodeHeading.toggleAttribute('data-code', Boolean(phoneCode));
     roomCodeHeading.textContent = phoneCode || 'Phone lobby';
     phoneInstructions.textContent = phoneCode
-      ? 'Enter this code in Join Lobby within 10 minutes. Internet is only needed to join.'
+      ? 'Everyone enters this code in Join Lobby within 10 minutes.'
       : phoneCode === null
         ? 'Code unavailable. Retry online or use Offline QR.'
         : 'Getting a lobby code…';
@@ -880,9 +889,10 @@ function bootstrap(): void {
         net.mode === 'phone_host'
           ? 'Phone lobby · Host'
           : net.mode === 'phone_guest'
-            ? 'Connected over Wi-Fi'
+            ? 'Connected to host'
             : 'LOCAL WI-FI RACE LOBBY';
       phoneInvite.hidden = net.mode !== 'phone_host';
+      if (phoneInvite.hidden) byId('phone-details').hidden = byId('phone-alert').hidden = true;
       if (net.mode === 'phone_host') showPhoneCode();
       else {
         roomCodeHeading.removeAttribute('data-code');

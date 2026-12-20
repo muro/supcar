@@ -8,10 +8,19 @@
     { "pattern": "aidistillery.dev/supcar/api/pair*", "zone_name": "aidistillery.dev" }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "ROOMS", "class_name": "PairRoom" }]
+    "bindings": [
+      { "name": "ROOMS", "class_name": "PairRoom" },
+      { "name": "METER", "class_name": "RelayMeter" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PairRoom"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PairRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["RelayMeter"] }
+  ],
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["supcar@aidistillery.dev"] }],
+  "triggers": { "crons": ["*/5 * * * *"] },
   "ratelimits": [
+    { "name": "RELAY_LIMIT", "namespace_id": "46128", "simple": { "limit": 12, "period": 60 } },
     { "name": "ATTEMPTS", "namespace_id": "46127", "simple": { "limit": 60, "period": 60 } }
   ]
 }

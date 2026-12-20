@@ -1,3 +1,4 @@
+import { iceConfig, type OnlineInvite } from './ice.js';
 import {
   BOT_NAMES,
   CAR_CLASSES,
@@ -36,7 +37,7 @@ export interface CompactSignalPayload {
   u: string; // ice-ufrag
   p: string; // ice-pwd
   f: string; // base64url of 32-byte sha-256 fingerprint
-  c: string[]; // "host:port" host ICE candidates
+  c: string[]; // SC1 has address:port. SC2 prefixes the ICE type.
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -70,10 +71,9 @@ function b64ToHexFingerprint(b64: string): string {
 }
 
 /**
- * Compresses a WebRTC DataChannel SDP into a compact (~170-260 char) QR-friendly string
- * containing only local Wi-Fi host candidates (zero online STUN/TURN server needed).
+ * SC1 keeps offline QR invites compact. SC2 also carries public and relay candidates.
  */
-export function packSdpSignal(type: 'offer' | 'answer', sdp: string): string {
+export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = false): string {
   const uMatch = /a=ice-ufrag:([^\r\n]+)/.exec(sdp);
   const pMatch = /a=ice-pwd:([^\r\n]+)/.exec(sdp);
   const fMatch = /a=fingerprint:sha-256\s+([^\r\n]+)/i.exec(sdp);
@@ -83,16 +83,16 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string): string {
   }
 
   const candidates: string[] = [];
-  const candRegex = /a=candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+host/gi;
+  const candRegex = /a=candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(host|srflx|relay)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = candRegex.exec(sdp)) !== null) {
     const host = m[1];
     const port = m[2];
-    // Skip IPv6 link-local when IPv4 / mDNS host exists; keep up to 3 clean LAN candidates
-    if (host.includes(':') && candidates.length >= 2) continue;
-    const entry = `${host}:${port}`;
+    const kind = m[3].toLowerCase();
+    if (!online && (kind !== 'host' || (host.includes(':') && candidates.length >= 2))) continue;
+    const entry = (online ? kind + ' ' : '') + `${host}:${port}`;
     if (!candidates.includes(entry)) candidates.push(entry);
-    if (candidates.length >= 3) break;
+    if (candidates.length >= (online ? 16 : 3)) break;
   }
 
   const payload: CompactSignalPayload = {
@@ -104,13 +104,14 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string): string {
   };
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
-  return `SC1.${bytesToBase64Url(jsonBytes)}`;
+  return (online ? 'SC2.' : 'SC1.') + bytesToBase64Url(jsonBytes);
 }
 
 export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
   const trimmed = code.trim();
-  const body = trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
-  if (!/^[A-Za-z0-9_-]{1,1024}$/.test(body)) throw new Error('Invalid pairing data.');
+  const online = trimmed.startsWith('SC2.');
+  const body = online || trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
+  if (body.length > (online ? 4096 : 1024) || !/^[A-Za-z0-9_-]+$/.test(body)) throw new Error('Invalid pairing data.');
   const jsonText = new TextDecoder().decode(base64UrlToBytes(body));
   const payload = JSON.parse(jsonText) as CompactSignalPayload;
 
@@ -120,21 +121,26 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
       typeof payload.u !== 'string' || !credential.test(payload.u) ||
       typeof payload.p !== 'string' || !credential.test(payload.p) ||
       typeof payload.f !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.f) ||
-      !Array.isArray(payload.c) || payload.c.length > 3) {
+      !Array.isArray(payload.c) || payload.c.length > (online ? 16 : 3)) {
     throw new Error('Invalid pairing data.');
   }
 
   const fp = b64ToHexFingerprint(payload.f);
   const setup = payload.t === 'o' ? 'actpass' : 'active';
   const candLines = payload.c.map((entry, idx) => {
-    if (typeof entry !== 'string' || !/^[A-Za-z0-9.:-]+:[0-9]{1,5}$/.test(entry)) {
+    if (typeof entry !== 'string') throw new Error('Invalid candidate.');
+    const kind = online ? entry.split(' ', 1)[0] : 'host';
+    if (online) entry = entry.slice(kind.length + 1);
+    if (!['host', 'srflx', 'relay'].includes(kind) || !/^[A-Za-z0-9.:-]+:[0-9]{1,5}$/.test(entry)) {
       throw new Error('Invalid Wi-Fi address.');
     }
     const lastColon = entry.lastIndexOf(':');
     const host = entry.slice(0, lastColon);
     const port = entry.slice(lastColon + 1);
     if (Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid Wi-Fi port.');
-    return `a=candidate:${idx + 1} 1 udp ${2122260223 - idx} ${host} ${port} typ host`;
+    const priority = kind === 'host' ? 2122260223 : kind === 'srflx' ? 1686052607 : 16777215;
+    const related = kind === 'host' ? '' : ' raddr 0.0.0.0 rport 0';
+    return `a=candidate:${idx + 1} 1 udp ${priority - idx} ${host} ${port} typ ${kind}${related}`;
   });
 
   const lines = [
@@ -192,7 +198,7 @@ interface HostPeerSlot {
 /**
  * Authoritative 60Hz game engine that runs directly inside a phone browser!
  * Powers both offline solo play AND phone-to-phone local Wi-Fi multiplayer
- * over serverless WebRTC DataChannels (zero desktop, zero online server).
+ * over WebRTC data channels, directly where possible and via TURN when needed.
  */
 export class PhoneHostEngine {
   readonly hostPlayerId = 'phone_host';
@@ -349,15 +355,14 @@ export class PhoneHostEngine {
   /**
    * Step 1 (Host Phone): Create a local-Wi-Fi-only WebRTC Offer code to display as QR / share.
    */
-  async createInviteCode(key = 'qr'): Promise<string> {
+  async createInviteCode(key = 'qr', online?: OnlineInvite): Promise<string> {
     this.cancelInvite(key);
     if (this.peers.size + this.pending.size >= MAX_PLAYERS - 1) {
       throw new Error('Lobby full. A maximum of six phones can race.');
     }
 
     const peerId = `p2p_${++this.peerCounter}`;
-    // Empty iceServers => pure local Wi-Fi host candidates, zero internet required!
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    const pc = new RTCPeerConnection(iceConfig(online));
     // Lobby joins, player changes and start commands must arrive reliably.
     const dc = pc.createDataChannel('supcar');
     const slot: HostPeerSlot = { peerId, pc, dc, connected: false };
@@ -368,6 +373,7 @@ export class PhoneHostEngine {
       this.pending.delete(key);
       slot.connected = true;
       this.peers.set(peerId, slot);
+      online?.onOpen?.(pc);
       this.onPeerCountChange?.(this.connectedPeerCount);
       this.sendToPeer(slot, { type: 'welcome', playerId: peerId });
     });
@@ -398,11 +404,11 @@ export class PhoneHostEngine {
 
     try {
       await pc.setLocalDescription(await pc.createOffer());
-      await waitForIceGathering(pc);
+      await waitForIceGathering(pc, online?.relay ? 4000 : 1800);
       if (!pc.localDescription?.sdp || this.pending.get(key) !== slot) {
         throw new Error('Could not gather local Wi-Fi connection info.');
       }
-      return packSdpSignal('offer', pc.localDescription.sdp);
+      return packSdpSignal('offer', pc.localDescription.sdp, !!online);
     } catch (error) {
       if (this.pending.get(key) === slot) this.cancelInvite(key);
       throw error;
@@ -615,7 +621,7 @@ export class PhoneHostEngine {
  * to show back to the Host Phone, and connects straight over local Wi-Fi WebRTC DataChannel.
  */
 export class PhoneGuestPeer {
-  private pc: RTCPeerConnection;
+  private pc?: RTCPeerConnection;
   private dc: RTCDataChannel | null = null;
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
@@ -626,16 +632,25 @@ export class PhoneGuestPeer {
     onOpen: () => void;
     onClose: () => void;
   }) {
-    this.pc = new RTCPeerConnection({ iceServers: [] });
     this.onMessage = opts.onMessage;
     this.onOpen = opts.onOpen;
     this.onClose = opts.onClose;
+  }
 
-    this.pc.addEventListener('datachannel', (ev) => {
+  private connect(online?: OnlineInvite) {
+    this.close();
+    const pc = this.pc = new RTCPeerConnection(iceConfig(online));
+    pc.addEventListener('datachannel', (ev) => {
+      if (this.pc !== pc) return;
       this.dc = ev.channel;
-      this.dc.addEventListener('open', () => this.onOpen());
-      this.dc.addEventListener('close', () => this.onClose());
+      this.dc.addEventListener('open', () => {
+        if (this.pc === pc) this.onOpen();
+      });
+      this.dc.addEventListener('close', () => {
+        if (this.pc === pc) this.onClose();
+      });
       this.dc.addEventListener('message', (msgEv) => {
+        if (this.pc !== pc) return;
         try {
           this.onMessage(JSON.parse(String(msgEv.data)) as ServerMessage);
         } catch {
@@ -644,26 +659,25 @@ export class PhoneGuestPeer {
       });
     });
 
-    this.pc.addEventListener('connectionstatechange', () => {
-      if (this.pc.connectionState === 'failed' || this.pc.connectionState === 'closed') {
-        this.onClose();
-      }
+    pc.addEventListener('connectionstatechange', () => {
+      // During the first online attempt the host can still offer a relay.
+      if (this.pc !== pc || (online && !online.relay && !this.dc)) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.onClose();
     });
+    return pc;
   }
 
-  async acceptInviteAndCreateAnswer(inviteCode: string): Promise<string> {
+  async acceptInviteAndCreateAnswer(inviteCode: string, online?: OnlineInvite): Promise<string> {
     const { type, sdp } = unpackSdpSignal(inviteCode);
     if (type !== 'offer') {
       throw new Error('Expected a Host invite code.');
     }
-    await this.pc.setRemoteDescription({ type: 'offer', sdp });
-    const answer = await this.pc.createAnswer();
-    await this.pc.setLocalDescription(answer);
-    await waitForIceGathering(this.pc);
-    if (!this.pc.localDescription?.sdp) {
-      throw new Error('Could not generate local Wi-Fi reply code.');
-    }
-    return packSdpSignal('answer', this.pc.localDescription.sdp);
+    const pc = this.connect(online);
+    await pc.setRemoteDescription({ type: 'offer', sdp });
+    await pc.setLocalDescription(await pc.createAnswer());
+    await waitForIceGathering(pc, online?.relay ? 4000 : 1800);
+    if (!pc.localDescription?.sdp || this.pc !== pc) throw new Error('Could not generate a reply.');
+    return packSdpSignal('answer', pc.localDescription.sdp, !!online);
   }
 
   send(msg: ClientMessage): void {
@@ -673,7 +687,10 @@ export class PhoneGuestPeer {
   }
 
   close(): void {
+    const pc = this.pc;
+    this.pc = undefined;
     this.dc?.close();
-    this.pc.close();
+    this.dc = null;
+    pc?.close();
   }
 }

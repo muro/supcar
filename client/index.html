@@ -9,7 +9,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-    <title>SUPCAR — Local Wi-Fi Combat Racing</title>
+    <title>SUPCAR — Multiplayer Combat Racing</title>
   </head>
   <body>
     <main class="app-stage">
@@ -105,11 +105,16 @@
               <div class="lobby-col">
                 <div id="phone-invite" class="invite-card" hidden>
                   <div class="invite-meta">
-                    <strong>Join on the same Wi-Fi</strong>
+                    <strong>Join over Wi-Fi or mobile data</strong>
                     <p class="helper-text" id="phone-instructions" role="status"></p>
                   </div>
                   <button id="phone-code-action" type="button" class="btn btn--accent btn--sm">Copy code</button>
                 </div>
+                <p class="helper-text" id="phone-alert" role="alert" hidden></p>
+                <details id="phone-details" class="helper-text" hidden>
+                  <summary>Connection details</summary>
+                  <span id="phone-usage"></span>
+                </details>
                 <div id="lobby-qr-card" class="invite-card" hidden>
                   <div id="lobby-inline-qr" class="qr-box qr-box--sm"></div>
                   <div class="invite-meta">

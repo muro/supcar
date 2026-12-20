@@ -484,3 +484,7 @@ body:not(.toybox) #lobby-class-picker img { display: none }
 #room-code-input { font: 800 1.22rem/1.2 monospace; max-inline-size: 9rem; min-inline-size: 0 }
 #room-code-heading[data-code] { font: 900 clamp(1.75rem, 8vw, 2.5rem)/1.12 monospace; color: var(--gold); letter-spacing: 0.09em }
 #btn-join-code:disabled { opacity: .65 }
+
+#phone-alert { padding: 10px; color: #ffdc69; background: #302516; border-radius: 8px; }
+#phone-details summary { cursor: pointer; padding-block: 5px; }
+#phone-usage { font-variant-numeric: tabular-nums; }

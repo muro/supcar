@@ -26,6 +26,7 @@ export interface NetworkCallbacks {
   onState: (state: GameState, newEvents: GameEvent[]) => void;
   onError: (message: string) => void;
   onPeerCountChange: (count: number) => void;
+  onPairingStatus: (message: string, alert?: string) => void;
   onPhoneCode: (code: string | null) => void;
 }
 
@@ -159,8 +160,9 @@ export class NetworkClient {
     if (!this.phoneHost || !this.inPhoneLobby) return;
     this.closePairing();
     this.callbacks.onPhoneCode('');
+    this.callbacks.onPairingStatus('');
     try {
-      this.stopPairing = hostPairing(this.phoneHost, this.callbacks.onPhoneCode);
+      this.stopPairing = hostPairing(this.phoneHost, this.callbacks.onPhoneCode, this.callbacks.onPairingStatus);
     } catch {
       this.callbacks.onPhoneCode(null);
     }
@@ -205,7 +207,7 @@ export class NetworkClient {
           this.leaveSession();
           this.callbacks.onError(message);
         }
-      });
+      }, this.callbacks.onPairingStatus);
     } catch {
       this.leaveSession();
       this.callbacks.onError('Phone pairing is unavailable in this browser.');

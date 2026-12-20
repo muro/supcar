@@ -8,3 +8,7 @@ client/dist/
 coverage/
 
 .wrangler/
+
+# Private relay report key and local Cloudflare secrets
+pairing/.usage-key
+.dev.vars*

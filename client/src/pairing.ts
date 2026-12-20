@@ -1,22 +1,35 @@
 import type { PhoneHostEngine, PhoneGuestPeer } from './p2p.js';
+import { selectedRoute } from './ice.js';
 
 export const PHONE_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
-const phoneTimeout = 20_000;
+const phoneTimeout = 35_000;
+const directWindow = 4500;
+type Timer = ReturnType<typeof setTimeout>;
 
 function connect(code?: string): WebSocket {
   const url = new URL('./api/pair', window.location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return new WebSocket(url, code ? 'supcar-' + code : 'supcar');
+  return new WebSocket(url, code ? 'supcar2-' + code : 'supcar2');
 }
 
-// The lobby has one code, but WebRTC requires a separate offer for each guest.
-export function hostPairing(host: PhoneHostEngine, showCode: (code: string | null) => void) {
+// Each guest gets an independent direct attempt and at most one relay retry.
+export function hostPairing(host: PhoneHostEngine, showCode: (code: string | null) => void, showStatus: (message: string, alert?: string) => void) {
   const socket = connect();
-  const pending = new Map<string, ReturnType<typeof setTimeout>>();
+  const pending = new Map<string, { timeout: Timer; online: boolean; retry?: Timer; relayed?: boolean }>();
   const opening = setTimeout(() => socket.close(), 8000);
+  let reference = '';
+  let alert = '';
+  const joins = { direct: 0, relayed: 0, unknown: 0 };
+  function status() {
+    const counted = ['Direct joins ' + joins.direct, 'Relay joins ' + joins.relayed];
+    if (joins.unknown) counted.push('Unknown ' + joins.unknown);
+    showStatus([reference, ...counted].filter(Boolean).join(' · '), alert);
+  }
 
   function cancel(id: string) {
-    clearTimeout(pending.get(id));
+    const link = pending.get(id);
+    clearTimeout(link?.timeout);
+    clearTimeout(link?.retry);
     pending.delete(id);
     host.cancelInvite(id);
   }
@@ -37,16 +50,48 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
     if (msg.type === 'code' && PHONE_CODE.test(msg.code)) {
       clearTimeout(opening);
       showCode(msg.code);
+      reference = msg.lobbyId ? 'Usage ID ' + msg.lobbyId : '';
+      status();
+      return;
+    }
+    if (msg.type === 'budget') {
+      alert = msg.unavailable ? 'Relay check unavailable. Direct connections only.'
+        : msg.level === 900 ? '900 GB reached. New relay connections paused.'
+        : msg.level === 800 ? 'High relay usage. 800 GB reached.'
+        : 'Relay usage warning. 500 GB reached.';
+      status();
       return;
     }
     const id: string = msg.id;
     try {
-      if (msg.type === 'join') {
-        pending.set(id, setTimeout(() => cancel(id), phoneTimeout));
-        const signal = await host.createInviteCode(id);
+      if (msg.type === 'join' || msg.type === 'relay') {
+        if (msg.type === 'join') {
+          pending.set(id, { online: msg.online, timeout: setTimeout(() => cancel(id), phoneTimeout) });
+        }
+        const link = pending.get(id);
+        if (!link) return;
+        link.relayed = msg.type === 'relay';
+        const signal = await host.createInviteCode(id, link.online ? {
+          relay: msg.server,
+          onOpen: async pc => {
+            cancel(id);
+            const route = await selectedRoute(pc);
+            if (socket.readyState === WebSocket.OPEN) {
+              joins[route]++;
+              status();
+              socket.send(JSON.stringify({ type: 'link', id, route }));
+            }
+          },
+        } : undefined);
         if (pending.has(id)) socket.send(JSON.stringify({ type: 'offer', id, signal }));
       } else if (msg.type === 'answer' && pending.has(id)) {
+        const link = pending.get(id)!;
         await host.acceptAnswerCode(msg.signal, id);
+        if (link.online && !link.relayed && pending.has(id)) {
+          link.retry = setTimeout(() => {
+            if (pending.has(id) && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'relay', id }));
+          }, directWindow);
+        }
       } else if (msg.type === 'left') {
         cancel(id);
       }
@@ -60,9 +105,10 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
   return close;
 }
 
-export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (message: string) => void) {
+export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (message: string) => void, showStatus: (message: string) => void) {
   const socket = connect(code);
-  const timer = setTimeout(() => fail('Could not reach the host. Check that all phones are on the same Wi-Fi.'), phoneTimeout);
+  let relay: RTCIceServer | undefined;
+  const timer = setTimeout(() => fail('Could not reach the host. Check the connection and try again.'), phoneTimeout);
   function close() {
     clearTimeout(timer);
     socket.onmessage = socket.onclose = null;
@@ -72,17 +118,23 @@ export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (mess
     close();
     onError(message);
   }
-  socket.onclose = event => fail(event.code === 4003
-    ? 'The lobby is full or the host is unavailable.'
+  socket.onclose = event => fail(event.code === 4004 ? 'Direct connection failed and the relay is unavailable. Try the same Wi-Fi.'
+    : event.code === 4003 ? 'The lobby is full or the host is unavailable.'
     : 'Code unavailable. Check the code, internet connection and host lobby.');
   socket.onmessage = async event => {
     try {
       const msg = JSON.parse(event.data);
+      if (msg.type === 'relay') {
+        relay = msg.server;
+        showStatus('Trying the internet relay…');
+        return;
+      }
       if (msg.type !== 'offer') return;
-      const signal = await guest.acceptInviteAndCreateAnswer(msg.signal);
+      const online = msg.signal.startsWith('SC2.');
+      const signal = await guest.acceptInviteAndCreateAnswer(msg.signal, online ? { relay } : undefined);
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'answer', signal }));
     } catch {
-      fail('Pairing failed. Check your Wi-Fi and try again.');
+      fail('Pairing failed. Check your connection and try again.');
     }
   };
   return close;

@@ -1,20 +1,20 @@
 # SUPCAR
 
-Top-down combat racing game inspired by **Death Rally** and **Super Cars II**, built for local Wi-Fi play on phones, tablets, laptops, and game controllers — with no online server required.
+Top-down combat racing game inspired by **Death Rally** and **Super Cars II**. Play on phones, tablets or laptops over Wi-Fi or mobile data. Local play also works offline.
 
 ## Ways to Play
 
 ### 1. Play on up to six phones
 
-Connect all phones to the same Wi-Fi network and open the game. The host phone also races. Keep the game open on that phone.
+Open [SUPCAR](https://aidistillery.dev/supcar/) on each phone. The host phone also races. Keep the game open on that phone.
 
 1. On one phone, tap **Host Lobby**. The lobby starts with zero bots. Use **Quick Play** for a solo race against bots.
 2. On a site with the pairing service enabled, the host sees a six-character code. For five players, have the other four tap **Join Lobby** and enter that same code.
 3. Check the list of racers, tap **Ready Up** on each phone, then tap **Start Race** on the host.
 
-The code needs internet access to connect the phones. It expires after ten minutes or when the race starts. Once connected, the phones send race data directly over Wi-Fi. Returning to the lobby gives the host a new code.
+The code needs internet access and expires after ten minutes or when the race starts. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race. The host sends updates to each guest, so mobile data use can be substantial. Returning to the lobby gives the host a new code.
 
-**Offline pairing** works once the game has loaded. The host taps **Offline QR**. One guest at a time taps **Join Lobby** and **Pair offline with QR**, scans the host's invite, then shows the reply QR to the host to scan. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
+**Offline pairing** works on the same Wi-Fi once the game has loaded. The host taps **Offline QR**. One guest at a time taps **Join Lobby** and **Pair offline with QR**, scans the host's invite, then shows the reply QR to the host to scan. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
 
 ### 2. Optional Local Wi-Fi Host (1-Scan Join for Everyone)
 If you want one laptop or Raspberry Pi on your Wi-Fi to host rooms for instant 1-scan phone joining:
@@ -43,6 +43,21 @@ npx wrangler dev --local --config pairing/wrangler.jsonc --assets ./client/dist
 ```
 
 To publish the pairing endpoint, run `npx wrangler deploy --config pairing/wrangler.jsonc` with access to the site's Cloudflare account. The static game files deploy separately.
+
+### Monitor relay traffic
+
+The [private usage report](https://aidistillery.dev/supcar/api/pair/usage) accepts the owner key saved locally in `pairing/.usage-key`. Keep it private. The browser keeps it in memory until you lock or reload the page. On the host phone, expand **Connection details** to match the lobby's anonymous usage ID to its report row. Each new code starts a new row. Counts reflect successful joins reported by the host for that code, including repeat joins. Offline QR and LAN sessions stay outside the report.
+
+The Worker checks account-wide TURN and SFU outbound traffic every five minutes and before issuing credentials, with a 30-second cache. Cloudflare analytics can take several minutes to update. The report uses the highest monthly total observed, with a fresh count each UTC calendar month. At 500 and 800 GB the host sees warnings and the owner receives email. At 900 GB the Worker sends a final alert and stops new relay sessions. It also pauses new relays when it cannot verify usage. Direct connections remain available.
+
+The 100 GB buffer reduces the risk of overage charges. Existing credentials last up to an hour and reporting can lag, so this is not a guaranteed spending cap. Rejoin with a fresh code if a long relay session expires. See [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) for the shared allowance and rates.
+
+For a new deployment, store these as Wrangler secrets on the pairing Worker. Keep all six values out of the client and Git.
+
+- `TURN_ID` and `TURN_SECRET` come from a dedicated Realtime TURN key.
+- `ACCOUNT_ID` and `ANALYTICS_TOKEN` provide Account Analytics Read access on the same account.
+- `REPORT_KEY` is a random 32-byte owner password encoded as base64url. Save a private copy when creating or rotating it.
+- `ALERT_TO` is the verified owner email address. Configure an allowed sender on the domain in the Worker and Wrangler configuration.
 
 ## Toybox Diorama
 
