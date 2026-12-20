@@ -93,7 +93,7 @@
             <div class="panel-head">
               <div>
                 <p id="room-mode-label" class="eyebrow">RACE LOBBY</p>
-                <h1 id="room-code-heading" class="room-title">LOBBY WIFI</h1>
+                <h1 id="room-code-heading" class="room-title">PHONE LOBBY</h1>
               </div>
               <button id="btn-leave-lobby" type="button" class="btn btn--danger-outline btn--sm">
                 Quit Lobby
@@ -103,6 +103,13 @@
             <div class="lobby-grid">
               <!-- Left column: Invite Friends & Your Car/Ready -->
               <div class="lobby-col">
+                <div id="phone-invite" class="invite-card" hidden>
+                  <div class="invite-meta">
+                    <strong>Join on the same Wi-Fi</strong>
+                    <p class="helper-text" id="phone-instructions" role="status"></p>
+                  </div>
+                  <button id="phone-code-action" type="button" class="btn btn--accent btn--sm">Copy code</button>
+                </div>
                 <div id="lobby-qr-card" class="invite-card" hidden>
                   <div id="lobby-inline-qr" class="qr-box qr-box--sm"></div>
                   <div class="invite-meta">
@@ -135,7 +142,7 @@
                     Garage Mods
                   </button>
                   <button id="btn-lobby-invite" type="button" class="btn btn--accent">
-                    + Pair Nearby Phone
+                    Offline QR
                   </button>
                 </div>
 
@@ -179,9 +186,9 @@
                   </div>
                   <div class="setting-group">
                     <label class="field-label" for="bot-count-range">
-                      AI Bots: <strong id="bot-count-val">4</strong>
+                      AI Bots: <strong id="bot-count-val">0</strong>
                     </label>
-                    <input id="bot-count-range" type="range" min="0" max="5" value="4" />
+                    <input id="bot-count-range" type="range" min="0" max="5" value="0" />
                   </div>
                 </div>
               </div>
@@ -357,17 +364,19 @@
         <h1 id="join-title">Join Lobby</h1>
         <form method="dialog"><button class="icon-btn" aria-label="Close">✕</button></form>
       </div>
+      <form id="join-code-form" class="code-form">
+        <input id="room-code-input" class="text-input code-input" type="text" maxlength="6" required
+          autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Lobby code"/>
+        <button id="btn-join-code" type="submit" class="btn btn--primary">Join</button>
+        <button type="button" id="btn-open-lan-qr" class="btn btn--ghost" hidden>Wi-Fi QR</button>
+      </form>
+      <span id="join-status" class="helper-text" role="status" hidden></span>
       <div id="server-actions" hidden>
-        <form id="join-code-form" class="code-form">
-          <input id="room-code-input" class="text-input code-input" type="text" maxlength="4" required placeholder="CODE" aria-label="Lobby code"/>
-          <button class="btn btn--primary">Join code</button>
-          <button type="button" id="btn-open-lan-qr" class="btn btn--ghost">Wi-Fi QR</button>
-        </form>
         <h2>Open Wi-Fi lobbies</h2>
         <ul id="room-list" class="room-list"></ul>
       </div>
-      <span id="lan-url-hint" class="mono-tag">Pair directly with a host phone over Wi-Fi.</span>
-      <button id="btn-phone-join" class="btn btn--secondary">Join a phone with a pairing code</button>
+      <span id="lan-url-hint" class="mono-tag">Enter the six characters shown on the host phone.</span>
+      <button id="btn-phone-join" class="btn btn--secondary">Pair offline with QR</button>
       <p id="join-error" class="error-banner" role="alert" hidden></p>
     </dialog>
 
@@ -457,68 +466,34 @@
         </form>
       </div>
 
-      <!-- Host Flow -->
       <div id="p2p-host-flow" hidden>
-        <p class="helper-text">
-          <strong>Step 1:</strong> Let your friend scan this QR or send them the code via AirDrop / Share.
-        </p>
+        <p class="helper-text">Pair one phone at a time on the same Wi-Fi. Have your friend scan this QR or share the invite with them.</p>
         <div id="p2p-offer-qr" class="qr-box"></div>
-        <div class="action-row">
-          <button id="btn-share-offer" type="button" class="btn btn--accent btn--sm">Share / AirDrop</button>
-          <button id="btn-copy-offer" type="button" class="btn btn--secondary btn--sm">Copy Code</button>
-        </div>
-
-        <p class="helper-text">
-          <strong>Step 2:</strong> Scan or paste their reply code to link both phones directly over Wi-Fi.
-        </p>
+        <button id="btn-share-offer" type="button" class="btn btn--secondary">Share invite</button>
+        <p class="helper-text">Then scan or paste their reply.</p>
         <div class="scanner-wrap" id="host-scanner-wrap" hidden>
           <video id="host-scan-video" class="scan-video" playsinline muted></video>
         </div>
-        <div class="code-form">
-          <input
-            id="p2p-answer-input"
-            class="text-input"
-            type="text"
-            placeholder="Paste guest reply code (SC1...)"
-            aria-label="Guest reply code"
-          />
-          <button id="btn-scan-answer" type="button" class="btn btn--secondary btn--sm" hidden>Scan</button>
-          <button id="btn-accept-answer" type="button" class="btn btn--primary btn--sm">Link</button>
+        <div class="action-row">
+          <button id="btn-scan-answer" type="button" class="btn btn--primary" hidden>Scan reply</button>
+          <button id="btn-accept-answer" type="button" class="btn btn--secondary">Paste reply</button>
         </div>
       </div>
-
-      <!-- Guest Flow -->
       <div id="p2p-guest-flow" hidden>
-        <p class="helper-text">
-          <strong>Step 1:</strong> Scan or paste the Host Phone's invite code.
-        </p>
+        <p class="helper-text">On the same Wi-Fi, scan the host's QR or paste the shared invite.</p>
         <div class="scanner-wrap" id="guest-scanner-wrap" hidden>
           <video id="guest-scan-video" class="scan-video" playsinline muted></video>
         </div>
-        <div class="code-form">
-          <input
-            id="p2p-offer-input"
-            class="text-input"
-            type="text"
-            placeholder="Paste host invite code (SC1...)"
-            aria-label="Host invite code"
-          />
-          <button id="btn-scan-offer" type="button" class="btn btn--secondary btn--sm" hidden>Scan</button>
-          <button id="btn-create-answer" type="button" class="btn btn--primary btn--sm">Next</button>
+        <div class="action-row">
+          <button id="btn-scan-offer" type="button" class="btn btn--primary" hidden>Scan invite</button>
+          <button id="btn-create-answer" type="button" class="btn btn--secondary">Paste invite</button>
         </div>
-
         <div id="p2p-guest-step2" hidden>
-          <p class="helper-text">
-            <strong>Step 2:</strong> Show this reply QR to the Host Phone (or tap Share) — you will drop right into the lobby!
-          </p>
+          <p class="helper-text">Show the host this QR or share the reply to finish pairing.</p>
           <div id="p2p-answer-qr" class="qr-box"></div>
-          <div class="action-row">
-            <button id="btn-share-answer" type="button" class="btn btn--accent btn--sm">Share / AirDrop</button>
-            <button id="btn-copy-answer" type="button" class="btn btn--secondary btn--sm">Copy Reply</button>
-          </div>
+          <button id="btn-share-answer" type="button" class="btn btn--accent">Share reply</button>
         </div>
       </div>
-
       <p id="p2p-status" class="helper-text" role="status"></p>
     </dialog>
 

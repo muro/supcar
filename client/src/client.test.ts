@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createCarState, createInitialGameState, createSimContext, TRACKS } from '@supcar/shared';
 import { addCameraImpulse, cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
 import { RaceResolution } from './resolution.js';
 import { generateQrMatrix, renderQrSvg } from './qr.js';
-import { packSdpSignal, unpackSdpSignal } from './p2p.js';
+import { packSdpSignal, PhoneHostEngine, unpackSdpSignal } from './p2p.js';
 
 describe('SUPCAR client systems', () => {
   it('keeps all four screen corners inside the world bounds during camera shake and tilt', () => {
@@ -136,5 +136,62 @@ describe('SUPCAR client systems', () => {
     expect(unpacked.sdp).toContain('192.168.1.55 54321 typ host');
     expect(unpacked.sdp).toContain('phone-local.local 54322 typ host');
     expect(unpacked.sdp).toContain('a=setup:actpass');
+  });
+
+  it('rejects malformed pairing fields before building the remote description', () => {
+    const base = { t: 'a', u: 'AbCd', p: 'abc123', f: 'a'.repeat(43), c: ['phone.local:5000'] };
+    const pack = (override: object) => 'SC1.' + btoa(JSON.stringify({ ...base, ...override }))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(unpackSdpSignal(pack({ c: ['fe80::1:5432'] })).sdp).toContain('fe80::1 5432 typ host');
+    for (const invalid of [
+      { u: 'foo\r\na=extra' }, { p: ['abc'] }, { f: 'short' }, { c: null },
+      { c: ['phone.local:65536'] }, { c: ['invalid address:1234'] }, { c: Array(4).fill('a:1') },
+    ]) expect(() => unpackSdpSignal(pack(invalid))).toThrow();
+  });
+
+  it('starts a five-player race after four overlapping phone invites, with no bots', async () => {
+    const channels: EventTarget[] = [];
+    class Peer extends EventTarget {
+      iceGatheringState = 'complete';
+      localDescription = { sdp: [
+        'a=ice-ufrag:AbCd',
+        'a=ice-pwd:superSecretIcePassword1234',
+        'a=fingerprint:sha-256 ' + Array(32).fill('11').join(':'),
+        'a=candidate:1 1 udp 2122260223 phone.local 54321 typ host',
+      ].join('\r\n') };
+      createDataChannel() {
+        const channel = Object.assign(new EventTarget(), { readyState: 'open', send: vi.fn(), close: vi.fn() });
+        channels.push(channel);
+        return channel;
+      }
+      createOffer() { return this.localDescription; }
+      setLocalDescription() {}
+      setRemoteDescription() {}
+      close() {}
+    }
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    const host = new PhoneHostEngine({
+      hostName: 'Host', hostColor: '#ff3b30',
+      config: { mode: 'race', trackId: 'amiga_circuit', weather: 'clear', botCount: 0, isPublic: false },
+      onLocalUpdate: vi.fn(),
+    });
+    try {
+      const guests = ['Anna', 'Ben', 'Cleo', 'Dan'];
+      const offers = await Promise.all(guests.map(name => host.createInviteCode(name)));
+      for (const [i, name] of [...guests.entries()].reverse()) {
+        const answer = packSdpSignal('answer', unpackSdpSignal(offers[i]).sdp);
+        await host.acceptAnswerCode(answer, name);
+        channels[i].dispatchEvent(new Event('open'));
+        const data = JSON.stringify({ type: 'join_room', code: 'WIFI', name, color: '#ff3b30' });
+        channels[i].dispatchEvent(new MessageEvent('message', { data }));
+      }
+      host.startMatch();
+      expect(host.connectedPeerCount).toBe(4);
+      expect(host.state.cars.map(car => car.name).sort()).toEqual(['ANNA', 'BEN', 'CLEO', 'DAN', 'HOST']);
+      expect(host.state.cars.some(car => car.isBot)).toBe(false);
+    } finally {
+      host.stop();
+      vi.unstubAllGlobals();
+    }
   });
 });

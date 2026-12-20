@@ -15,6 +15,7 @@ import {
   TRACKS,
 } from '@supcar/shared';
 import { PhoneGuestPeer, PhoneHostEngine } from './p2p.js';
+import { guestPairing, hostPairing } from './pairing.js';
 
 export type TransportMode = 'ws' | 'phone_host' | 'phone_guest';
 
@@ -25,6 +26,7 @@ export interface NetworkCallbacks {
   onState: (state: GameState, newEvents: GameEvent[]) => void;
   onError: (message: string) => void;
   onPeerCountChange: (count: number) => void;
+  onPhoneCode: (code: string | null) => void;
 }
 
 export class NetworkClient {
@@ -36,6 +38,8 @@ export class NetworkClient {
   // Serverless Phone-to-Phone P2P engines (zero desktop / zero online server)
   private phoneHost: PhoneHostEngine | null = null;
   private phoneGuest: PhoneGuestPeer | null = null;
+  private stopPairing?: () => void;
+  private inPhoneLobby = false;
 
   mode: TransportMode = 'ws';
   serverAvailable = false;
@@ -119,6 +123,11 @@ export class NetworkClient {
       hostCosmetics: opts.cosmetics,
       config: opts.config,
       onLocalUpdate: (state, newEvents) => {
+        if (this.inPhoneLobby !== (state.phase === 'lobby')) {
+          this.inPhoneLobby = state.phase === 'lobby';
+          if (this.inPhoneLobby) this.requestPhoneCode();
+          else this.closePairing();
+        }
         this.prevState = this.latestState ?? state;
         this.latestState = state;
         this.lastSnapshotTime = performance.now();
@@ -135,7 +144,30 @@ export class NetworkClient {
 
     if (opts.startImmediately) {
       this.phoneHost.startMatch();
+    } else {
+      this.inPhoneLobby = true;
+      this.requestPhoneCode();
     }
+  }
+
+  private closePairing(): void {
+    this.stopPairing?.();
+    this.stopPairing = undefined;
+  }
+
+  requestPhoneCode(): void {
+    if (!this.phoneHost || !this.inPhoneLobby) return;
+    this.closePairing();
+    this.callbacks.onPhoneCode('');
+    try {
+      this.stopPairing = hostPairing(this.phoneHost, this.callbacks.onPhoneCode);
+    } catch {
+      this.callbacks.onPhoneCode(null);
+    }
+  }
+
+  cancelOfflineInvite(): void {
+    this.phoneHost?.cancelInvite();
   }
 
   async createPhoneInviteCode(): Promise<string> {
@@ -162,27 +194,53 @@ export class NetworkClient {
     carClass?: CarClassId,
     cosmetics?: Partial<CosmeticLoadout>
   ): Promise<string> {
+    return this.createGuest(name, color, carClass, cosmetics).acceptInviteAndCreateAnswer(inviteCode);
+  }
+
+  joinPhoneCode(code: string, name: string, color: string, carClass: CarClassId, cosmetics: Partial<CosmeticLoadout>): void {
+    try {
+      const guest = this.createGuest(name, color, carClass, cosmetics);
+      this.stopPairing = guestPairing(code, guest, message => {
+        if (guest === this.phoneGuest) {
+          this.leaveSession();
+          this.callbacks.onError(message);
+        }
+      });
+    } catch {
+      this.leaveSession();
+      this.callbacks.onError('Phone pairing is unavailable in this browser.');
+    }
+  }
+
+  private createGuest(name: string, color: string, carClass?: CarClassId, cosmetics?: Partial<CosmeticLoadout>) {
     this.leaveSession();
     this.mode = 'phone_guest';
     this.seenEventId = 0;
 
     const guest = new PhoneGuestPeer({
-      onMessage: (msg) => this.handleServerMessage(msg, 'phone_guest'),
+      onMessage: (msg) => {
+        if (this.phoneGuest !== guest) return;
+        if (msg.type === 'room_joined') this.closePairing();
+        this.handleServerMessage(msg, 'phone_guest');
+      },
       onOpen: () => {
         guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics });
       },
       onClose: () => {
-        if (this.mode === 'phone_guest') {
+        if (this.phoneGuest === guest) {
+          this.leaveSession();
           this.callbacks.onError('Disconnected from host phone.');
         }
       },
     });
 
     this.phoneGuest = guest;
-    return guest.acceptInviteAndCreateAnswer(inviteCode);
+    return guest;
   }
 
   leaveSession(): void {
+    this.closePairing();
+    this.inPhoneLobby = false;
     if (this.mode === 'ws' && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'leave_room' } satisfies ClientMessage));
     }
@@ -191,8 +249,9 @@ export class NetworkClient {
       this.phoneHost = null;
     }
     if (this.phoneGuest) {
-      this.phoneGuest.close();
+      const guest = this.phoneGuest;
       this.phoneGuest = null;
+      guest.close();
     }
     this.latestState = null;
     this.prevState = null;

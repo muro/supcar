@@ -110,19 +110,30 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string): string {
 export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
   const trimmed = code.trim();
   const body = trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
+  if (!/^[A-Za-z0-9_-]{1,1024}$/.test(body)) throw new Error('Invalid pairing data.');
   const jsonText = new TextDecoder().decode(base64UrlToBytes(body));
   const payload = JSON.parse(jsonText) as CompactSignalPayload;
 
-  if ((payload.t !== 'o' && payload.t !== 'a') || !payload.u || !payload.p || !payload.f) {
-    throw new Error('Invalid SUPCAR Wi-Fi join code.');
+  // Only single fields from the other phone may be interpolated into SDP lines.
+  const credential = /^[A-Za-z0-9+/_=-]{1,256}$/;
+  if ((payload?.t !== 'o' && payload?.t !== 'a') ||
+      typeof payload.u !== 'string' || !credential.test(payload.u) ||
+      typeof payload.p !== 'string' || !credential.test(payload.p) ||
+      typeof payload.f !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.f) ||
+      !Array.isArray(payload.c) || payload.c.length > 3) {
+    throw new Error('Invalid pairing data.');
   }
 
   const fp = b64ToHexFingerprint(payload.f);
   const setup = payload.t === 'o' ? 'actpass' : 'active';
-  const candLines = (payload.c ?? []).map((entry, idx) => {
+  const candLines = payload.c.map((entry, idx) => {
+    if (typeof entry !== 'string' || !/^[A-Za-z0-9.:-]+:[0-9]{1,5}$/.test(entry)) {
+      throw new Error('Invalid Wi-Fi address.');
+    }
     const lastColon = entry.lastIndexOf(':');
     const host = entry.slice(0, lastColon);
     const port = entry.slice(lastColon + 1);
+    if (Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid Wi-Fi port.');
     return `a=candidate:${idx + 1} 1 udp ${2122260223 - idx} ${host} ${port} typ host`;
   });
 
@@ -189,7 +200,8 @@ export class PhoneHostEngine {
   private readonly ctx: SimContext;
   private readonly inputs = new Map<string, PlayerInput>();
   private readonly peers = new Map<string, HostPeerSlot>();
-  private pendingPeer: HostPeerSlot | null = null;
+  // Each phone needs its own offer, even when several use the same room code.
+  private readonly pending = new Map<string, HostPeerSlot>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private botCounter = 0;
   private peerCounter = 0;
@@ -245,10 +257,7 @@ export class PhoneHostEngine {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
     }
-    if (this.pendingPeer) {
-      this.pendingPeer.pc.close();
-      this.pendingPeer = null;
-    }
+    for (const key of this.pending.keys()) this.cancelInvite(key);
     for (const slot of this.peers.values()) {
       slot.dc?.close();
       slot.pc.close();
@@ -340,28 +349,31 @@ export class PhoneHostEngine {
   /**
    * Step 1 (Host Phone): Create a local-Wi-Fi-only WebRTC Offer code to display as QR / share.
    */
-  async createInviteCode(): Promise<string> {
-    if (this.pendingPeer) {
-      this.pendingPeer.pc.close();
-      this.pendingPeer = null;
+  async createInviteCode(key = 'qr'): Promise<string> {
+    this.cancelInvite(key);
+    if (this.peers.size + this.pending.size >= MAX_PLAYERS - 1) {
+      throw new Error('Lobby full. A maximum of six phones can race.');
     }
 
     const peerId = `p2p_${++this.peerCounter}`;
     // Empty iceServers => pure local Wi-Fi host candidates, zero internet required!
     const pc = new RTCPeerConnection({ iceServers: [] });
-    const dc = pc.createDataChannel('supcar', { ordered: false, maxRetransmits: 0 });
+    // Lobby joins, player changes and start commands must arrive reliably.
+    const dc = pc.createDataChannel('supcar');
     const slot: HostPeerSlot = { peerId, pc, dc, connected: false };
-    this.pendingPeer = slot;
+    this.pending.set(key, slot);
 
     dc.addEventListener('open', () => {
+      if (this.pending.get(key) !== slot) return;
+      this.pending.delete(key);
       slot.connected = true;
       this.peers.set(peerId, slot);
-      if (this.pendingPeer?.peerId === peerId) this.pendingPeer = null;
       this.onPeerCountChange?.(this.connectedPeerCount);
       this.sendToPeer(slot, { type: 'welcome', playerId: peerId });
     });
 
     dc.addEventListener('message', (ev) => {
+      if (!slot.connected) return;
       try {
         const msg = JSON.parse(String(ev.data)) as ClientMessage;
         this.handlePeerMessage(slot, msg);
@@ -371,8 +383,9 @@ export class PhoneHostEngine {
     });
 
     const cleanup = () => {
+      if (this.pending.get(key) === slot) this.pending.delete(key);
+      if (!this.peers.delete(peerId)) return;
       slot.connected = false;
-      this.peers.delete(peerId);
       this.removePeerCar(peerId);
       this.onPeerCountChange?.(this.connectedPeerCount);
     };
@@ -383,28 +396,38 @@ export class PhoneHostEngine {
       }
     });
 
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await waitForIceGathering(pc);
-
-    if (!pc.localDescription?.sdp) {
-      throw new Error('Could not gather local Wi-Fi connection info.');
+    try {
+      await pc.setLocalDescription(await pc.createOffer());
+      await waitForIceGathering(pc);
+      if (!pc.localDescription?.sdp || this.pending.get(key) !== slot) {
+        throw new Error('Could not gather local Wi-Fi connection info.');
+      }
+      return packSdpSignal('offer', pc.localDescription.sdp);
+    } catch (error) {
+      if (this.pending.get(key) === slot) this.cancelInvite(key);
+      throw error;
     }
-    return packSdpSignal('offer', pc.localDescription.sdp);
+  }
+
+  cancelInvite(key = 'qr'): void {
+    const slot = this.pending.get(key);
+    this.pending.delete(key);
+    slot?.pc.close();
   }
 
   /**
    * Step 3 (Host Phone): Accept the Guest Phone's Answer code to finish direct Wi-Fi pairing.
    */
-  async acceptAnswerCode(answerCode: string): Promise<void> {
-    if (!this.pendingPeer) {
+  async acceptAnswerCode(answerCode: string, key = 'qr'): Promise<void> {
+    const slot = this.pending.get(key);
+    if (!slot) {
       throw new Error('Generate an invite code first before scanning a reply.');
     }
     const { type, sdp } = unpackSdpSignal(answerCode);
     if (type !== 'answer') {
       throw new Error('That looks like an invite code, not a guest reply code.');
     }
-    await this.pendingPeer.pc.setRemoteDescription({ type: 'answer', sdp });
+    await slot.pc.setRemoteDescription({ type: 'answer', sdp });
   }
 
   private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
@@ -515,7 +538,8 @@ export class PhoneHostEngine {
           state: { ...this.state, events: newEvents },
         } satisfies ServerMessage);
         for (const slot of this.peers.values()) {
-          if (slot.dc && slot.dc.readyState === 'open') {
+          // Don't build a queue of old snapshots on a slow link.
+          if (slot.dc && slot.dc.readyState === 'open' && slot.dc.bufferedAmount < 96 * 1024) {
             slot.dc.send(payload);
           }
         }

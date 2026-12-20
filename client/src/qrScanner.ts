@@ -32,7 +32,7 @@ export class QrCameraScanner {
     this.stop(video);
     const Ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
     if (!Ctor || !navigator.mediaDevices?.getUserMedia) {
-      onError('In-browser QR camera scanning is unavailable here. Use Share or Paste Code below.');
+      onError('This browser cannot scan QR codes. Paste the shared invite or reply.');
       return;
     }
 
@@ -69,7 +69,7 @@ export class QrCameraScanner {
       this.rafId = requestAnimationFrame(() => void scanFrame());
     } catch {
       this.stop(video);
-      onError('Camera access was blocked. Use Copy / Share / Paste Code instead.');
+      onError('Camera access was blocked. Paste the shared invite or reply.');
     }
   }
 

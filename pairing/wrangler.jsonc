@@ -1,0 +1,17 @@
+{
+  "name": "supcar-pairing",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "aidistillery.dev/supcar/api/pair*", "zone_name": "aidistillery.dev" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "PairRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PairRoom"] }],
+  "ratelimits": [
+    { "name": "ATTEMPTS", "namespace_id": "46127", "simple": { "limit": 60, "period": 60 } }
+  ]
+}

@@ -4,12 +4,17 @@ Top-down combat racing game inspired by **Death Rally** and **Super Cars II**, b
 
 ## Ways to Play
 
-### 1. Phones Only on Local Wi-Fi (No Desktop or Server Needed)
-Once loaded or installed via **Add to Home Screen** (PWA):
-1. Tap **Quick Play** to race against bots, or tap **Host Lobby** to start a local room.
-2. Tap **+ Pair Nearby Phone** on the host phone to display a local Wi-Fi QR code (or tap **Share / AirDrop**).
-3. On each friend's phone, open **Join Lobby**, tap **Join a phone with a pairing code**, scan or paste the invite code, and show the reply QR back to the host phone.
-4. Both phones connect directly over local Wi-Fi via WebRTC DataChannels (`iceServers: []`) with zero cloud server.
+### 1. Play on up to six phones
+
+Connect all phones to the same Wi-Fi network and open the game. The host phone also races. Keep the game open on that phone.
+
+1. On one phone, tap **Host Lobby**. The lobby starts with zero bots. Use **Quick Play** for a solo race against bots.
+2. On a site with the pairing service enabled, the host sees a six-character code. For five players, have the other four tap **Join Lobby** and enter that same code.
+3. Check the list of racers, tap **Ready Up** on each phone, then tap **Start Race** on the host.
+
+The code needs internet access to connect the phones. It expires after ten minutes or when the race starts. Once connected, the phones send race data directly over Wi-Fi. Returning to the lobby gives the host a new code.
+
+**Offline pairing** works once the game has loaded. The host taps **Offline QR**. One guest at a time taps **Join Lobby** and **Pair offline with QR**, scans the host's invite, then shows the reply QR to the host to scan. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
 
 ### 2. Optional Local Wi-Fi Host (1-Scan Join for Everyone)
 If you want one laptop or Raspberry Pi on your Wi-Fi to host rooms for instant 1-scan phone joining:
@@ -20,13 +25,24 @@ npm run build
 npm start
 ```
 
-Open the printed `http://<your-wifi-ip>:3000` URL or tap **Wi-Fi QR** inside the lobby so phones on the same Wi-Fi join in one scan.
+Open the printed `http://<your-wifi-ip>:3000` address and tap **Host Lobby**. Other players on the same Wi-Fi can scan the lobby QR or open that address and enter the four-character code in **Join Lobby**. This works without internet access.
 
 For local development with hot reload:
 
 ```bash
 npm run dev
 ```
+
+### Phone pairing service
+
+The optional Cloudflare Worker at `/supcar/api/pair` exchanges WebRTC connection details while players join. It uses one Durable Object per code. Test the service and built client together on localhost with
+
+```bash
+npm run build
+npx wrangler dev --local --config pairing/wrangler.jsonc --assets ./client/dist
+```
+
+To publish the pairing endpoint, run `npx wrangler deploy --config pairing/wrangler.jsonc` with access to the site's Cloudflare account. The static game files deploy separately.
 
 ## Toybox Diorama
 
