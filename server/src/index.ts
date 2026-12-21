@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { decodeInput, RACE_STREAM, type ClientMessage, type ServerMessage } from '@supcar/shared';
+import { decodeInput, LAN_RECONNECT_MS, RACE_STREAM, type ClientMessage, type ServerMessage } from '@supcar/shared';
 import { getLanInfo } from './networkInfo.js';
 import { RoomManager } from './roomManager.js';
 
@@ -123,13 +123,18 @@ export async function createSupcarServer(opts?: {
   });
 
   const wss = new WebSocketServer({ server, path: '/ws' });
+  // A resume token belongs to one socket. Never put it in shared race state.
+  const sessions = new Map<string, { playerId: string; ws: WebSocket; expiry?: NodeJS.Timeout }>();
 
   wss.on('connection', (ws) => {
-    const playerId = `p_${crypto.randomBytes(4).toString('hex')}`;
-    sendWs(ws, { type: 'welcome', playerId });
+    let playerId = `p_${crypto.randomBytes(4).toString('hex')}`;
+    const resumeToken = crypto.randomUUID();
+    sessions.set(resumeToken, { playerId, ws });
+    sendWs(ws, { type: 'welcome', playerId, resumeToken });
     sendWs(ws, { type: 'room_list', rooms: rooms.listRooms() });
 
     ws.on('message', (raw, binary) => {
+      if (!sessions.has(resumeToken)) return;
       let msg: ClientMessage;
       try {
         if (binary) {
@@ -144,6 +149,23 @@ export async function createSupcarServer(opts?: {
       if (!msg || typeof msg.type !== 'string') return;
 
       switch (msg.type) {
+        case 'resume_room': {
+          const prior = sessions.get(msg.token);
+          const room = prior && rooms.getRoomByPlayer(prior.playerId);
+          if (!prior || !room || rooms.getRoomByPlayer(playerId) ||
+              !room.reconnect(prior.playerId, ws, msg.stream === RACE_STREAM)) {
+            sendWs(ws, { type: 'error', message: 'The Wi-Fi session expired. Join the lobby again.' });
+            break;
+          }
+          clearTimeout(prior.expiry);
+          sessions.delete(msg.token);
+          // The old socket may still be half-open after the Wi-Fi dropped.
+          prior.ws.terminate();
+          playerId = prior.playerId;
+          sessions.set(resumeToken, { playerId, ws });
+          break;
+        }
+
         case 'list_rooms':
           sendWs(ws, { type: 'room_list', rooms: rooms.listRooms() });
           break;
@@ -211,92 +233,18 @@ export async function createSupcarServer(opts?: {
           broadcastRoomList(wss, rooms);
           break;
 
-        case 'update_config': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            room.updateConfig(playerId, {
-              trackId: msg.trackId,
-              mode: msg.mode,
-              weather: msg.weather,
-              botCount: msg.botCount,
-              laps: msg.laps,
-              isPublic: msg.isPublic,
-            });
-            broadcastRoomList(wss, rooms);
-          }
-          break;
-        }
-
-        case 'update_player': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            room.updatePlayer(playerId, {
-              name: msg.name,
-              color: msg.color,
-              carClass: msg.carClass,
-              cosmetics: msg.cosmetics,
-            });
-            broadcastRoomList(wss, rooms);
-          }
-          break;
-        }
-
-        case 'toggle_ready': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            room.toggleReady(playerId);
-          }
-          break;
-        }
-
-        case 'return_to_lobby': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            room.returnToLobby(playerId);
-            broadcastRoomList(wss, rooms);
-          }
-          break;
-        }
-
-        case 'start_match': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            room.startMatch(playerId, false);
-            broadcastRoomList(wss, rooms);
-          }
-          break;
-        }
-
-        case 'rematch': {
-          const room = rooms.getRoomByPlayer(playerId);
-          if (room) {
-            // Allow any player in a finished match to trigger Race Again reliably
-            room.startMatch(playerId, true);
-            broadcastRoomList(wss, rooms);
-          } else {
-            // If socket reconnected after a brief drop or server restart, start a fresh Quick Play race!
-            rooms.joinQuick({
-              id: playerId,
-              compact: msg.stream === RACE_STREAM,
-              name: msg.name || 'RACER',
-              color: msg.color || '#ff3b30',
-              carClass: msg.carClass,
-              cosmetics: msg.cosmetics,
-              ws,
-            });
-            broadcastRoomList(wss, rooms);
-          }
-          break;
-        }
-
+        case 'update_config':
+        case 'update_player':
+        case 'toggle_ready':
+        case 'return_to_lobby':
+        case 'start_match':
+        case 'rematch':
         case 'resync':
-          rooms.getRoomByPlayer(playerId)?.resync(playerId);
-          break;
-
         case 'input': {
           const room = rooms.getRoomByPlayer(playerId);
-          if (room && msg.input) {
-            room.setInput(playerId, msg.input);
+          if (room?.handleCommand(playerId, msg) && msg.type !== 'input' &&
+              msg.type !== 'resync' && msg.type !== 'toggle_ready') {
+            broadcastRoomList(wss, rooms);
           }
           break;
         }
@@ -308,8 +256,20 @@ export async function createSupcarServer(opts?: {
     });
 
     ws.on('close', () => {
-      rooms.leaveCurrentRoom(playerId);
-      broadcastRoomList(wss, rooms);
+      const session = sessions.get(resumeToken);
+      if (!session) return;
+      const room = rooms.getRoomByPlayer(playerId);
+      if (!room) {
+        sessions.delete(resumeToken);
+        return;
+      }
+      // Explicit leave_room still frees the seat immediately.
+      room.disconnect(playerId);
+      session.expiry = setTimeout(() => {
+        sessions.delete(resumeToken);
+        rooms.leaveCurrentRoom(playerId);
+        broadcastRoomList(wss, rooms);
+      }, LAN_RECONNECT_MS);
     });
   });
 
@@ -322,6 +282,8 @@ export async function createSupcarServer(opts?: {
   const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
 
   const close = async (): Promise<void> => {
+    for (const session of sessions.values()) clearTimeout(session.expiry);
+    sessions.clear();
     rooms.stop();
     for (const client of wss.clients) {
       client.terminate();

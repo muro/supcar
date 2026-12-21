@@ -413,6 +413,12 @@
       <form method="dialog"><button class="btn btn--primary btn--full">Done</button></form>
     </dialog>
 
+    <dialog id="reconnect-dialog" class="modal-dialog" aria-labelledby="reconnect-title">
+      <div class="dialog-head"><h1 id="reconnect-title">Reconnecting to Wi-Fi…</h1></div>
+      <p class="helper-text">The race keeps running. We’ll try to get your car back for 15 seconds.</p>
+      <button id="btn-cancel-reconnect" class="btn btn--secondary btn--full">Leave race</button>
+    </dialog>
+
     <!-- NATIVE MODAL DIALOG: IN-RACE GAME / QUIT MENU -->
     <dialog id="pause-dialog" class="modal-dialog" closedby="any" aria-labelledby="pause-dialog-title">
       <div class="dialog-head">
@@ -433,7 +439,7 @@
           </button>
         </form>
         <button id="btn-pause-to-lobby" type="button" class="btn btn--accent">
-          Back to Race Lobby
+          End Race for Everyone
         </button>
         <button id="btn-pause-invite" type="button" class="btn btn--secondary">Invite over Wi-Fi</button>
         <button id="btn-pause-style" type="button" class="btn btn--secondary">

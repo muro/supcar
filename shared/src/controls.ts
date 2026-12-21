@@ -1,7 +1,8 @@
 import { clamp } from './physics.js';
-import type { PlayerInput } from './types.js';
+import { TICK_RATE, type PlayerInput } from './types.js';
 
 const BUTTONS = 7;
+const INPUT_TIMEOUT_TICKS = Math.round(TICK_RATE * 0.75);
 
 export function quantizeAxis(value: number): number {
   return Math.round(clamp(Number(value) || 0, -1, 1) * 127);
@@ -71,6 +72,7 @@ export class InputSchedule {
 // apply even when a newer steering sample has already overtaken it.
 export class RemoteControls {
   private latest?: PlayerInput;
+  private silentTicks = 0;
   private changed = false;
   private flags = 0;
   private readonly transitions: number[] = [];
@@ -79,8 +81,9 @@ export class RemoteControls {
     if (!this.latest || input.seq > this.latest.seq) {
       this.latest = input;
       this.changed = true;
+      this.silentTicks = 0;
     }
-    if (route === 'reliable') {
+    if (route === 'reliable' && this.silentTicks < INPUT_TIMEOUT_TICKS) {
       const flags = buttonFlags(input);
       const queued = this.transitions.at(-1) ?? this.flags;
       if (flags !== queued) {
@@ -92,7 +95,15 @@ export class RemoteControls {
   }
 
   take(): PlayerInput | undefined {
-    if (!this.latest || (!this.changed && !this.transitions.length)) return;
+    if (!this.latest || this.silentTicks >= INPUT_TIMEOUT_TICKS) return;
+    // The sender refreshes held controls every 200 ms. After several missed
+    // refreshes, send one explicit release through the normal replay stream.
+    if (!this.changed && ++this.silentTicks === INPUT_TIMEOUT_TICKS) {
+      this.flags = 0;
+      this.transitions.length = 0;
+      return makeControls(this.latest.seq, 0, 0, 0);
+    }
+    if (!this.changed && !this.transitions.length) return;
     this.changed = false;
     this.flags = this.transitions.shift() ?? this.flags;
     const { seq, steer, throttle } = this.latest;

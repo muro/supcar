@@ -27,17 +27,25 @@ npm start
 
 Open the printed `http://<your-wifi-ip>:3000` address and tap **Host Lobby**. Other players on the same Wi-Fi can scan the lobby QR or open that address and enter the four-character code in **Join Lobby**. This works without internet access.
 
+On a local server, **Quick Play** can group players starting Checkpoint Brawl on Iron Crossing GP. It leaves host-created lobbies alone. If Wi-Fi drops, keep the tab open. The game tries to reconnect for 15 seconds and restores the same car, score and host role if successful. The race keeps running during that time.
+
 For local development with hot reload:
 
 ```bash
 npm run dev
 ```
 
+### Shared race rules
+
+Phone and desktop hosts use the same race engine in `shared/src/hostedRace.ts`. It handles players, bots, settings, controls, match transitions and race updates. The phone uses WebRTC and the desktop uses WebSockets.
+
+Only the host can end an active race for everyone. Guests can quit individually. After the finish, anyone can request a rematch or return the group to the lobby. Sumo uses Thunderdome so every driver starts inside the ring.
+
 ### How much data does a race use?
 
 Run `npm run benchmark:network` to compare both formats over the same minute of five-player racing. The host averaged 7.6 bytes per physics frame per guest, or 22.9 bytes per update at 20 updates per second. Each guest sent 7 bytes per control message. That adds up to about 110 KB sent by the host and 9 KB sent by each guest per minute in this test. These numbers count game messages only. Setup, recovery, network headers and retransmissions add to mobile data use.
 
-Guests send changes to steering and throttle up to about 30 times a second. Holding the same controls sends a refresh every 200 ms. When both phones support it, steering uses a second WebRTC channel where newer readings can overtake older ones. Each reading includes both axes. Button presses, releases, refreshes and host race updates always use reliable delivery.
+Guests send changes to steering and throttle up to about 30 times a second. Holding the same controls sends a refresh every 200 ms. The host releases the controls after 750 ms of simulation time without a new input. When both phones support it, steering uses a second WebRTC channel where newer readings can overtake older ones. Each reading includes both axes. Button presses, releases, refreshes and host race updates always use reliable delivery.
 
 The host decides which inputs apply each frame. Each phone starts with the same grid and random seed, then runs the same physics and bot decisions. Every 30 physics frames and at the finish, the host includes a four-byte checksum covering the world, including car positions, headings, velocities and speeds. Guests check it at the matching frame, even when updates arrive late. If a guest misses a race update or gets a different result, the host sends that guest a fresh copy of the race. Updates stop at the results screen.
 

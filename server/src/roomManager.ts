@@ -1,5 +1,6 @@
 import {
   DEFAULT_LAPS,
+  GAME_MODES,
   GameModeId,
   MATCH_DURATION_SEC,
   MAX_PLAYERS,
@@ -54,14 +55,16 @@ export class RoomManager {
   joinQuick(conn: PlayerConn): GameRoom {
     this.leaveCurrentRoom(conn.id);
 
-    // Find an open public room that hasn't already pulled far ahead (so all cars start together!)
+    // Only group compatible Quick Play starts. A host-created lobby may be
+    // waiting for friends, even if its mode and track happen to match.
     let targetRoom: GameRoom | undefined;
     for (const room of this.rooms.values()) {
-      const freshOrLobby =
-        room.state.phase === 'lobby' ||
+      const fresh =
         room.state.phase === 'countdown' ||
         (room.state.phase === 'racing' && room.state.phaseTimer > MATCH_DURATION_SEC - 8);
-      if (room.state.config.isPublic && room.humanCount < MAX_PLAYERS && freshOrLobby) {
+      const { config } = room.state;
+      if (room.quickPlay && config.isPublic && config.mode === 'race' && config.trackId === 'amiga_circuit' &&
+          room.humanCount < MAX_PLAYERS && fresh) {
         targetRoom = room;
         break;
       }
@@ -78,7 +81,7 @@ export class RoomManager {
         laps: DEFAULT_LAPS,
         isPublic: true,
       };
-      targetRoom = new GameRoom(code, conn.id, config);
+      targetRoom = new GameRoom(code, conn.id, config, true);
       this.rooms.set(code, targetRoom);
       createdFresh = true;
     }
@@ -110,11 +113,9 @@ export class RoomManager {
     this.leaveCurrentRoom(conn.id);
 
     const code = this.generateCode();
-    const mode = opts.mode ?? 'race';
-    const defaultTrack: TrackId =
-      mode === 'sumo' || mode === 'bomb_tag' || mode === 'crown' ? 'thunderdome_arena' : 'amiga_circuit';
+    const mode = opts.mode && Object.hasOwn(GAME_MODES, opts.mode) ? opts.mode : 'race';
     const config: RoomConfig = {
-      trackId: opts.trackId ?? defaultTrack,
+      trackId: opts.trackId ?? GAME_MODES[mode].defaultTrack,
       mode,
       weather: opts.weather ?? 'dynamic',
       botCount: typeof opts.botCount === 'number' ? opts.botCount : 4,

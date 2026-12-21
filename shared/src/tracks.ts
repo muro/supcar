@@ -1,4 +1,11 @@
-import { HazardSwitchKind, HazardSwitchState, PickupKind, PropKind, TrackId } from './types.js';
+import { GAME_MODES, GameModeId, HazardSwitchKind, HazardSwitchState, PickupKind, PropKind, TrackId } from './types.js';
+
+// Sumo needs a circular starting grid inside the voltage ring.
+export function trackForMode(mode: GameModeId, id?: TrackId): TrackId {
+  const track = id && Object.hasOwn(TRACKS, id) ? TRACKS[id] : undefined;
+  if (!track || (mode === 'sumo' && !track.isArena)) return GAME_MODES[mode].defaultTrack;
+  return track.id;
+}
 
 export interface Vec2 {
   x: number;
@@ -762,7 +769,7 @@ export function queryShortcutLane(
   return best;
 }
 
-export function queryTrackPoint(track: TrackDefinition, x: number, y: number): TrackQueryResult {
+export function queryTrackPoint(track: TrackDefinition, x: number, y: number, extraArenaRadius = 0): TrackQueryResult {
   if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
     const dx = x - track.arenaCenter.x;
     const dy = y - track.arenaCenter.y;
@@ -770,8 +777,8 @@ export function queryTrackPoint(track: TrackDefinition, x: number, y: number): T
     const inv = distFromCenter > 1e-4 ? 1 / distFromCenter : 1;
     const pushX = distFromCenter > 1e-4 ? -dx * inv : 0;
     const pushY = distFromCenter > 1e-4 ? -dy * inv : -1;
-    const roadRadius = track.arenaBaseRadius - 42;
-    const barrierDist = track.arenaBaseRadius;
+    const barrierDist = track.arenaBaseRadius + extraArenaRadius;
+    const roadRadius = barrierDist - 42;
     return {
       distFromCenter,
       signedLateral: 0,

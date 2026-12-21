@@ -20,6 +20,7 @@ import {
   RoomSummary,
   SpecialWeaponType,
   TRACKS,
+  trackForMode,
   TrackId,
   WeatherSetting,
 } from '@supcar/shared';
@@ -31,7 +32,7 @@ import {
   HORN_ITEMS,
   LIVERY_ITEMS,
   loadGarageProfile,
-  recordMatchReward,
+  RoomRewards,
   ROOF_MOD_ITEMS,
   saveGarageProfile,
 } from './cosmetics.js';
@@ -253,6 +254,7 @@ function bootstrap(): void {
 
   // Native Modal Dialogs
   const pauseDialog = byId<HTMLDialogElement>('pause-dialog');
+  const reconnectDialog = byId<HTMLDialogElement>('reconnect-dialog');
   const garageDialog = byId<HTMLDialogElement>('garage-dialog');
   const garageSummary = byId<HTMLElement>('garage-summary');
   const garageLiveries = byId<HTMLElement>('garage-liveries');
@@ -298,6 +300,7 @@ function bootstrap(): void {
     if (e.code !== 'Escape') return;
     if (
       pauseDialog.open ||
+      reconnectDialog.open ||
       lanDialog.open ||
       p2pDialog.open ||
       controlsDialog.open ||
@@ -339,7 +342,7 @@ function bootstrap(): void {
   let currentAnswerCode = '';
   let lastCountdownNum = -1;
   let lastRenderedPhase: GameState['phase'] | null = null;
-  let rewardedMatchTick = -1;
+  let rewards = new RoomRewards(garage);
 
   const syncGarageUI = () => {
     const lvl = getGarageLevel(garage.xp);
@@ -479,6 +482,8 @@ function bootstrap(): void {
     byId('track-outline').querySelector('path')!.setAttribute('d', outlines.get(selectedTrack)!);
     for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
       btn.classList.toggle('is-active', btn.dataset.homeTrack === selectedTrack);
+      const id = btn.dataset.homeTrack as TrackId;
+      btn.disabled = trackForMode(selectedMode, id) !== id;
     }
   };
   for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
@@ -706,7 +711,18 @@ function bootstrap(): void {
       phoneCode = code;
       if (net.latestState?.phase === 'lobby') showPhoneCode();
     },
-    onRoomJoined: (_code, state) => {
+    onReconnecting: (active) => {
+      if (active) {
+        for (const dialog of [pauseDialog, lanDialog, controlsDialog, garageDialog, styleDialog]) dialog.close();
+        syncScreens(null);
+        reconnectDialog.showModal();
+      } else reconnectDialog.close();
+    },
+    onRoomJoined: (_code, state, _mode, resumed) => {
+      if (!resumed) {
+        rewards = new RoomRewards(garage);
+        resultsXpBanner.hidden = true;
+      }
       setJoining(false);
       showError('');
       p2pDialog.close();
@@ -966,7 +982,7 @@ function bootstrap(): void {
       }
       const myCar = state.cars.find((c) => c.id === net.playerId);
       const humans = state.cars.filter((c) => !c.isBot);
-      const readyHumans = humans.filter((c) => c.ready).length;
+      const readyHumans = humans.filter((c) => c.connected && c.ready).length;
 
       roomModeLabel.textContent =
         net.mode === 'phone_host'
@@ -1020,6 +1036,8 @@ function bootstrap(): void {
       }
       for (const b of trackSelector.querySelectorAll<HTMLButtonElement>('[data-track]')) {
         b.classList.toggle('is-active', b.dataset.track === state.config.trackId);
+        const id = b.dataset.track as TrackId;
+        b.disabled = trackForMode(state.config.mode, id) !== id;
       }
       for (const b of weatherSelector.querySelectorAll<HTMLButtonElement>('[data-weather]')) {
         b.classList.toggle('is-active', b.dataset.weather === state.config.weather);
@@ -1041,7 +1059,9 @@ function bootstrap(): void {
         const roleTag = c.isBot ? `BOT · ${classShort}` : c.id === state.hostId ? `HOST · ${classShort}` : classShort;
         const readyHtml = c.isBot
           ? ''
-          : `<span class="ready-badge${c.ready ? ' ready-badge--on' : ''}">${c.ready ? 'READY' : 'WAITING'}</span>`;
+          : !c.connected
+            ? '<span class="ready-badge">RECONNECTING</span>'
+            : `<span class="ready-badge${c.ready ? ' ready-badge--on' : ''}">${c.ready ? 'READY' : 'WAITING'}</span>`;
         li.innerHTML = `<span><span class="car-dot" style="background:${carPaint(c.color)}"></span><strong>${escapeText(c.name)}</strong> <span class="mono-tag">${roleTag}</span></span>${readyHtml}`;
         rosterList.appendChild(li);
       }
@@ -1064,15 +1084,11 @@ function bootstrap(): void {
       }
 
       // Award persistent Garage XP & Scrap once per finished match!
-      if (rewardedMatchTick !== state.tick) {
-        rewardedMatchTick = state.tick;
-        const myCar = state.cars.find((c) => c.id === net.playerId);
-        const { xpEarned, scrapEarned } = recordMatchReward(garage, state, myCar);
-        if (xpEarned > 0) {
-          resultsXpBanner.hidden = false;
-          resultsXpBanner.textContent = `+${xpEarned} XP · +${scrapEarned} SCRAP earned! (Level ${getGarageLevel(garage.xp)})`;
-          syncGarageUI();
-        }
+      const reward = rewards.collect(state, net.playerId);
+      if (reward) {
+        resultsXpBanner.hidden = false;
+        resultsXpBanner.textContent = `+${reward.xpEarned} XP · +${reward.scrapEarned} SCRAP earned! (Level ${getGarageLevel(garage.xp)})`;
+        syncGarageUI();
       }
 
       // Roast Podium Superlative Awards!
@@ -1450,6 +1466,7 @@ function bootstrap(): void {
       const mode = b.dataset.mode as GameModeId;
       selectedMode = mode;
       syncModeUI();
+      syncTrackPickerUI();
       net.send({ type: 'update_config', mode });
     });
   }
@@ -1500,17 +1517,15 @@ function bootstrap(): void {
   };
 
   const openPauseMenu = () => {
-    const st = net.latestState;
-    const canReturnLobby = Boolean(
-      st && (st.hostId === net.playerId || st.config.isPublic || net.mode === 'phone_host')
-    );
-    btnPauseToLobby.hidden = !canReturnLobby;
+    btnPauseToLobby.hidden = net.latestState?.hostId !== net.playerId;
     if (!pauseDialog.open) {
       pauseDialog.showModal();
     }
   };
 
   byId('btn-leave-lobby').addEventListener('click', leaveToMenu);
+  byId('btn-cancel-reconnect').addEventListener('click', leaveToMenu);
+  reconnectDialog.addEventListener('cancel', leaveToMenu);
   byId('btn-hud-leave').addEventListener('click', openPauseMenu);
   byId('btn-results-lobby').addEventListener('click', leaveToMenu);
   byId('btn-results-return-lobby').addEventListener('click', () => {

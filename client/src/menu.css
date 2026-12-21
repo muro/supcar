@@ -459,7 +459,8 @@ body:not(.toybox) #lobby-class-picker img { display: none }
 .toybox .btn--primary:hover { background: #ff6241 }
 .toybox .seg-btn { border-radius: 6px; font: 800 1rem/1.16 var(--racing); text-transform: uppercase }
 .toybox .seg-btn.is-active { background: var(--gold); color: var(--ink) }
-.toybox .seg-btn:hover:not(.is-active) { color: white; background: #ffffff12 }
+.toybox .seg-btn:hover:not(.is-active):enabled { color: white; background: #ffffff12 }
+.seg-btn:disabled { opacity: 0.4; cursor: not-allowed }
 .toybox .invite-card { border-color: #ffc72466; background: #ffcd1309 }
 .toybox .mono-tag { font: 800 0.88rem/1.16 var(--racing); letter-spacing: 0.03em }
 .toybox .roster-item { border-radius: 5px; min-height: 3rem }

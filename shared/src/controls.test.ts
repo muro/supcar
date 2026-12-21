@@ -46,6 +46,19 @@ describe('Driving inputs', () => {
     expect(controls.take()).toEqual(refresh);
   });
 
+  it('neutralizes all axes and buttons once after missed refreshes, then accepts new controls', () => {
+    const controls = new RemoteControls();
+    const held = { ...throttle, steer: -1, fire: true, boost: true, horn: true };
+    controls.receive(held, 'reliable');
+    expect(controls.take()).toEqual(held);
+    for (let i = 0; i < 44; i++) expect(controls.take()).toBeUndefined();
+    expect(controls.take()).toEqual({ ...throttle, throttle: 0 });
+    controls.receive(held, 'steering');
+    expect(controls.take()).toBeUndefined();
+    controls.receive({ ...held, seq: 2 }, 'reliable');
+    expect(controls.take()).toEqual({ ...held, seq: 2 });
+  });
+
   it('keeps the newest axes and plays reliable taps even when channels arrive out of order', () => {
     const controls = new RemoteControls();
     controls.receive(throttle, 'reliable');

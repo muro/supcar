@@ -41,6 +41,7 @@ import {
   RECOVERY_NITRO_COST,
   GameEvent,
   GameEventType,
+  GAME_MODES,
   GameState,
   HazardSwitchState,
   LEASH_DISTANCE,
@@ -132,6 +133,7 @@ import {
   SLAG_BURN_SEC,
   TRAIN_AMBUSH_SEC,
   TRACKS,
+  trackForMode,
   TrackDefinition,
 } from './tracks.js';
 
@@ -444,9 +446,10 @@ export function createInitialGameState(
   config: RoomConfig,
   ctx: SimContext
 ): GameState {
+  const mode = Object.hasOwn(GAME_MODES, config.mode) ? config.mode : 'race';
   const safeConfig: RoomConfig = {
-    trackId: config.trackId ?? 'amiga_circuit',
-    mode: config.mode ?? 'race',
+    trackId: trackForMode(mode, config.trackId),
+    mode,
     weather: config.weather ?? 'dynamic',
     botCount: config.botCount ?? 3,
     laps: config.laps ?? DEFAULT_LAPS,
@@ -570,6 +573,7 @@ function resetGrid(
 }
 
 export function resetCarsForMatch(state: GameState, ctx: SimContext): void {
+  state.config.trackId = trackForMode(state.config.mode, state.config.trackId);
   const track = TRACKS[state.config.trackId];
   state.weather = state.config.weather === 'rain' ? 'rain' : 'clear';
   state.weatherTimer = 32 + nextRand(ctx) * 16;
@@ -939,6 +943,7 @@ function wreckCar(
   const leash = state.config.mode === 'leash';
   const shutdown = victim.streak >= 3;
   victim.alive = false;
+  victim.hasBomb = false;
   victim.launchVz = 0;
   victim.eliminated = leash;
   victim.respawnTimer = leash ? 0 : customRespawnSec ?? RESPAWN_TIME;
@@ -1530,13 +1535,16 @@ export function stepSingleCarMovement(
   track: TrackDefinition,
   dt: number,
   weather: ActiveWeather = 'clear',
-  surfaceZones: SurfaceZoneState[] = []
+  surfaceZones: SurfaceZoneState[] = [],
+  mode: RoomConfig['mode'] = 'race'
 ): { hitWallSpeed: number; hitBoostPad: boolean; hitRamp: boolean } {
   const steer = clamp(input.steer, -1, 1);
   const throttle = clamp(input.throttle, -1, 1);
   const spec = CAR_CLASSES[car.carClass];
 
-  const qBefore = queryTrackPoint(track, car.x, car.y);
+  // Let Sumo drivers fly past the ring without changing the track shared by other rooms.
+  const extraRadius = mode === 'sumo' ? 240 : 0;
+  const qBefore = queryTrackPoint(track, car.x, car.y, extraRadius);
   car.offRoad = !qBefore.isOnRoad && car.z <= 1;
 
   // Check Karussell banked concrete groove!
@@ -1786,7 +1794,7 @@ export function stepSingleCarMovement(
 
   // Smooth wall-sliding barrier collision (skip outer wall clamp in Sumo arena so cars can be knocked out!)
   let hitWallSpeed = 0;
-  const qAfter = queryTrackPoint(track, car.x, car.y);
+  const qAfter = queryTrackPoint(track, car.x, car.y, extraRadius);
   const maxDist = qAfter.barrierDist - spec.radius;
   // Allow extra clearance when inside a recessed repair bay!
   const wallLimit = car.inRepairBay ? maxDist + 38 : maxDist;
@@ -2650,10 +2658,9 @@ export function stepSimulation(
 
     // In Sumo mode, pass arena without outer wall clamp so cars can get knocked out of the ring!
     const prevZ = car.z;
-    const { hitWallSpeed, hitBoostPad, hitRamp } =
-      state.config.mode === 'sumo'
-        ? stepSumoCarMovement(car, input, track, dt, state.weather, state.surfaceZones)
-        : stepSingleCarMovement(car, input, track, dt, state.weather, state.surfaceZones);
+    const { hitWallSpeed, hitBoostPad, hitRamp } = stepSingleCarMovement(
+      car, input, track, dt, state.weather, state.surfaceZones, state.config.mode
+    );
 
     if (lunging && Math.hypot(car.vx, car.vy) > 500) {
       const scale = 500 / Math.hypot(car.vx, car.vy);
@@ -3598,23 +3605,4 @@ export function stepSimulation(
 
     finishMatch(state);
   }
-}
-
-/**
- * Sumo arena movement: identical arcade physics without clamping cars inside the outer voltage ring!
- */
-function stepSumoCarMovement(
-  car: CarState,
-  input: PlayerInput,
-  track: TrackDefinition,
-  dt: number,
-  weather: ActiveWeather,
-  surfaceZones: SurfaceZoneState[]
-): { hitWallSpeed: number; hitBoostPad: boolean; hitRamp: boolean } {
-  // Temporarily widen arena barrier during movement so cars can fly past the shrinking ring!
-  const origR = track.arenaBaseRadius;
-  track.arenaBaseRadius = (origR ?? 640) + 240;
-  const res = stepSingleCarMovement(car, input, track, dt, weather, surfaceZones);
-  track.arenaBaseRadius = origR;
-  return res;
 }

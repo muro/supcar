@@ -244,6 +244,8 @@ describe('SUPCAR client systems', () => {
       expect(host.state.cars.some(car => car.isBot)).toBe(false);
       vi.advanceTimersByTime(3300);
       expect(host.state.phase).toBe('racing');
+      channels[1].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'return_to_lobby' }) }));
+      expect(host.state.phase).toBe('racing');
       expect(typeof sent[0].at(-1)).toBe('string');
       for (const messages of sent.slice(1)) expect(messages.at(-1)).toBeInstanceOf(ArrayBuffer);
       host.state.phaseTimer = 0;

@@ -1,44 +1,10 @@
 import { iceConfig, type OnlineInvite } from './ice.js';
 import {
-  BOT_NAMES,
-  CAR_CLASSES,
-  CAR_PALETTE,
-  CarClassId,
-  CarState,
-  clamp,
-  ClientMessage,
-  computeBotInput,
-  decodeInput,
-  encodeInput,
-  InputSchedule,
-  RemoteControls,
-  RACE_STREAM,
-  RacePeer,
-  RaceReader,
-  RaceStream,
-  CosmeticLoadout,
-  createCarState,
-  createInitialGameState,
-  createSimContext,
-  DT,
-  GAME_MODES,
-  GameEvent,
-  GameState,
-  MAX_PLAYERS,
-  PlayerInput,
-  resetCarsForMatch,
-  returnStateToLobby,
-  RoomConfig,
-  sanitizeCosmetics,
-  ServerMessage,
-  SimContext,
-  SPAWN_SHIELD_TIME,
-  stepSimulation,
-  TICK_RATE,
-  TRACKS,
+  decodeInput, encodeInput, HostedRace, InputSchedule, MAX_PLAYERS, RACE_STREAM, RaceReader, TICK_RATE,
+  type CarClassId, type ClientMessage, type CosmeticLoadout, type GameEvent, type GameState,
+  type RoomConfig, type ServerMessage,
 } from '@supcar/shared';
 
-const P2P_BOT_CLASSES: CarClassId[] = ['bike', 'chariot', 'heavy', 'light', 'balanced'];
 const STEERING_CHANNEL = 'supcar-steering';
 
 export interface CompactSignalPayload {
@@ -203,12 +169,11 @@ function sendRaceData(dc: RTCDataChannel, payload: string | ArrayBuffer | null):
   else if (payload) dc.send(payload);
 }
 
-interface HostPeerSlot extends RacePeer {
+interface HostPeerSlot {
   peerId: string;
   pc: RTCPeerConnection;
-  dc: RTCDataChannel | null;
+  dc: RTCDataChannel;
   steering?: RTCDataChannel;
-  controls?: RemoteControls;
   connected: boolean;
 }
 
@@ -217,20 +182,13 @@ interface HostPeerSlot extends RacePeer {
  * Powers both offline solo play AND phone-to-phone local Wi-Fi multiplayer
  * over WebRTC data channels, directly where possible and via TURN when needed.
  */
-export class PhoneHostEngine {
+export class PhoneHostEngine extends HostedRace {
   readonly hostPlayerId = 'phone_host';
-  readonly state: GameState;
-  private readonly ctx: SimContext;
-  private readonly inputs = new Map<string, PlayerInput>();
   private readonly peers = new Map<string, HostPeerSlot>();
   // Each phone needs its own offer, even when several use the same room code.
   private readonly pending = new Map<string, HostPeerSlot>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
-  private botCounter = 0;
   private peerCounter = 0;
-  private readonly stream: RaceStream;
-  private readonly batchEvents: GameEvent[] = [];
-  private onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
   private onPeerCountChange?: (count: number) => void;
 
   constructor(opts: {
@@ -242,39 +200,22 @@ export class PhoneHostEngine {
     onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
     onPeerCountChange?: (count: number) => void;
   }) {
-    this.ctx = createSimContext(Date.now() >>> 0);
-    this.state = createInitialGameState('WIFI', this.hostPlayerId, opts.config, this.ctx);
-    this.stream = new RaceStream(this.state, this.inputs, this.ctx);
-    this.onLocalUpdate = opts.onLocalUpdate;
+    super('WIFI', 'phone_host', opts.config, opts.onLocalUpdate);
     this.onPeerCountChange = opts.onPeerCountChange;
-
-    const track = TRACKS[opts.config.trackId];
-    this.state.cars.push(
-      createCarState({
-        id: this.hostPlayerId,
-        name: opts.hostName.trim().slice(0, 14).toUpperCase() || 'HOST',
-        color: opts.hostColor,
-        carClass: opts.hostClass ?? 'balanced',
-        cosmetics: opts.hostCosmetics,
-        isBot: false,
-        slotIndex: 0,
-        track,
-      })
-    );
-    this.syncBots();
+    this.addDriver(this.hostPlayerId, {
+      name: opts.hostName.trim() || 'HOST', color: opts.hostColor,
+      carClass: opts.hostClass, cosmetics: opts.hostCosmetics,
+    });
   }
 
   get connectedPeerCount(): number {
-    let n = 0;
-    for (const p of this.peers.values()) {
-      if (p.connected) n += 1;
-    }
-    return n;
+    return this.peers.size;
   }
 
-  startLoop(): void {
-    if (this.tickHandle) return;
-    this.tickHandle = setInterval(() => this.tick(), Math.round(1000 / TICK_RATE));
+  override startMatch(): boolean {
+    if (!super.startMatch()) return false;
+    this.tickHandle ??= setInterval(() => this.tick(), Math.round(1000 / TICK_RATE));
+    return true;
   }
 
   stop(): void {
@@ -284,92 +225,10 @@ export class PhoneHostEngine {
     }
     for (const key of this.pending.keys()) this.cancelInvite(key);
     for (const slot of this.peers.values()) {
-      slot.dc?.close();
+      slot.dc.close();
       slot.pc.close();
     }
     this.peers.clear();
-  }
-
-  setHostInput(input: PlayerInput): void {
-    this.inputs.set(this.hostPlayerId, input);
-  }
-
-  updateConfig(partial: Partial<RoomConfig>): void {
-    if (this.state.phase !== 'lobby' && this.state.phase !== 'finished') return;
-    if (partial.mode && GAME_MODES[partial.mode]) {
-      this.state.config.mode = partial.mode;
-      if (!partial.trackId && (partial.mode === 'sumo' || partial.mode === 'bomb_tag' || partial.mode === 'crown')) {
-        this.state.config.trackId = 'thunderdome_arena';
-      } else if (
-        !partial.trackId &&
-        (partial.mode === 'race' || partial.mode === 'leash') &&
-        this.state.config.trackId === 'thunderdome_arena'
-      ) {
-        this.state.config.trackId = 'amiga_circuit';
-      }
-    }
-    if (partial.trackId && TRACKS[partial.trackId]) {
-      this.state.config.trackId = partial.trackId;
-    }
-    if (partial.weather === 'clear' || partial.weather === 'rain' || partial.weather === 'dynamic') {
-      this.state.config.weather = partial.weather;
-      this.state.weather = partial.weather === 'rain' ? 'rain' : 'clear';
-    }
-    if (typeof partial.botCount === 'number') {
-      this.state.config.botCount = clamp(Math.round(partial.botCount), 0, MAX_PLAYERS - 1);
-    }
-    if (typeof partial.laps === 'number') {
-      this.state.config.laps = clamp(Math.round(partial.laps), 1, 10);
-    }
-    this.syncBots();
-    this.broadcastSnapshot();
-  }
-
-  startMatch(): void {
-    this.syncBots();
-    const start = { ...this.ctx };
-    resetCarsForMatch(this.state, this.ctx);
-    this.startLoop();
-    this.broadcastSnapshot(start);
-  }
-
-  returnToLobby(): void {
-    this.syncBots();
-    returnStateToLobby(this.state, this.ctx);
-    this.broadcastSnapshot();
-  }
-
-  toggleReady(playerId: string): void {
-    if (this.state.phase !== 'lobby') return;
-    const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
-    if (!car) return;
-    car.ready = !car.ready;
-    this.broadcastSnapshot('ready');
-  }
-
-  updatePlayer(
-    playerId: string,
-    partial: { name?: string; color?: string; carClass?: CarClassId; cosmetics?: Partial<CosmeticLoadout> }
-  ): void {
-    if (this.state.phase !== 'lobby') return;
-    const car = this.state.cars.find((c) => c.id === playerId && !c.isBot);
-    if (!car) return;
-    if (partial.name) {
-      const clean = partial.name.trim().slice(0, 14).toUpperCase();
-      if (clean) car.name = clean;
-    }
-    if (partial.color && /^#[0-9a-f]{6}$/i.test(partial.color)) {
-      car.color = partial.color;
-    }
-    if (partial.carClass && CAR_CLASSES[partial.carClass]) {
-      car.carClass = partial.carClass;
-      car.maxHp = CAR_CLASSES[partial.carClass].maxHp;
-      car.hp = car.maxHp;
-    }
-    if (partial.cosmetics) {
-      car.cosmetics = sanitizeCosmetics({ ...car.cosmetics, ...partial.cosmetics });
-    }
-    this.broadcastSnapshot();
   }
 
   /**
@@ -396,7 +255,7 @@ export class PhoneHostEngine {
       this.peers.set(peerId, slot);
       online?.onOpen?.(pc);
       this.onPeerCountChange?.(this.connectedPeerCount);
-      this.sendToPeer(slot, { type: 'welcome', playerId: peerId });
+      dc.send(JSON.stringify({ type: 'welcome', playerId: peerId } satisfies ServerMessage));
     });
 
     dc.addEventListener('message', (ev) => {
@@ -415,7 +274,7 @@ export class PhoneHostEngine {
       if (this.pending.get(key) === slot) this.pending.delete(key);
       if (!this.peers.delete(peerId)) return;
       slot.connected = false;
-      this.removePeerCar(peerId);
+      this.removeHuman(peerId);
       this.onPeerCountChange?.(this.connectedPeerCount);
     };
     dc.addEventListener('close', cleanup);
@@ -468,7 +327,7 @@ export class PhoneHostEngine {
       channel.addEventListener('message', (ev) => {
         if (!slot.connected || !(ev.data instanceof ArrayBuffer)) return;
         try {
-          slot.controls?.receive(decodeInput(new DataView(ev.data)), 'steering');
+          this.setInput(slot.peerId, decodeInput(new DataView(ev.data)), 'steering');
         } catch {
           // Never accept commands or malformed input on this channel.
         }
@@ -479,184 +338,22 @@ export class PhoneHostEngine {
   }
 
   private handlePeerMessage(slot: HostPeerSlot, msg: ClientMessage): void {
+    const { dc, peerId } = slot;
     if (msg.type === 'join_room' || msg.type === 'join_quick') {
-      slot.compact = msg.stream === RACE_STREAM;
-      if (slot.compact && msg.type === 'join_room' && msg.steeringChannel) {
-        slot.controls ??= new RemoteControls();
-        this.openSteeringChannel(slot);
-      }
-      this.addPeerCar(slot.peerId, msg.name, msg.color, msg.carClass, msg.cosmetics);
-      slot.joining = true;
-      this.broadcastSnapshot();
-    } else if (msg.type === 'resync' && slot.compact) {
-      if (this.state.phase === 'finished') this.sendToPeer(slot, { type: 'state', state: this.state });
-      else slot.needsSync = true;
-    } else if (msg.type === 'input' && msg.input) {
-      const input = {
-        seq: msg.input.seq,
-        steer: clamp(msg.input.steer, -1, 1),
-        throttle: clamp(msg.input.throttle, -1, 1),
-        fire: Boolean(msg.input.fire),
-        boost: Boolean(msg.input.boost),
-        horn: Boolean(msg.input.horn),
-      };
-      if (slot.controls) slot.controls.receive(input, 'reliable');
-      else this.inputs.set(slot.peerId, input);
-    } else if (msg.type === 'toggle_ready') {
-      this.toggleReady(slot.peerId);
-    } else if (msg.type === 'update_player') {
-      this.updatePlayer(slot.peerId, {
-        name: msg.name,
-        color: msg.color,
-        carClass: msg.carClass,
-        cosmetics: msg.cosmetics,
-      });
-    } else if (msg.type === 'return_to_lobby') {
-      this.returnToLobby();
-    } else if (msg.type === 'rematch' && this.state.phase === 'finished') {
-      this.startMatch();
+      const compact = msg.stream === RACE_STREAM;
+      const joined = this.addDriver(peerId, msg, {
+        get open() { return dc.readyState === 'open'; },
+        get bufferedAmount() { return dc.bufferedAmount; },
+        send: payload => sendRaceData(dc, payload),
+      }, compact);
+      if (!joined) return;
+      if (compact && msg.type === 'join_room' && msg.steeringChannel) this.openSteeringChannel(slot);
+      this.broadcastState();
     } else if (msg.type === 'ping') {
-      this.sendToPeer(slot, { type: 'pong', t: msg.t, serverTime: Date.now() });
+      if (dc.readyState === 'open') dc.send(JSON.stringify({ type: 'pong', t: msg.t, serverTime: Date.now() }));
+    } else {
+      this.handleCommand(peerId, msg);
     }
-  }
-
-  private addPeerCar(
-    peerId: string,
-    name: string,
-    color: string,
-    carClass?: CarClassId,
-    cosmetics?: Partial<CosmeticLoadout>
-  ): void {
-    const existing = this.state.cars.find((c) => c.id === peerId);
-    if (existing) return;
-
-    if (this.state.cars.length >= MAX_PLAYERS) {
-      const botIdx = this.state.cars.findIndex((c) => c.isBot);
-      if (botIdx >= 0) {
-        const [removed] = this.state.cars.splice(botIdx, 1);
-        this.inputs.delete(removed.id);
-      }
-    }
-
-    const track = TRACKS[this.state.config.trackId];
-    const car = createCarState({
-      id: peerId,
-      name: name.trim().slice(0, 14).toUpperCase() || 'PHONE',
-      color: this.pickUniqueColor(color),
-      carClass: carClass ?? 'balanced',
-      cosmetics,
-      isBot: false,
-      slotIndex: this.state.cars.length,
-      track,
-    });
-    if (this.state.phase === 'racing') {
-      car.shieldTimer = SPAWN_SHIELD_TIME;
-    }
-    this.state.cars.push(car);
-    this.syncBots();
-  }
-
-  private removePeerCar(peerId: string): void {
-    this.inputs.delete(peerId);
-    const idx = this.state.cars.findIndex((c) => c.id === peerId);
-    if (idx >= 0) {
-      this.state.cars.splice(idx, 1);
-      this.syncBots();
-      this.broadcastSnapshot();
-    }
-  }
-
-  private tick(): void {
-    if (this.state.phase === 'lobby' || this.state.phase === 'finished') return;
-    if (!this.peers.size) {
-      // No network work or control quantization for a solo race.
-      for (const car of this.state.cars) {
-        if (car.isBot) this.inputs.set(car.id, computeBotInput(this.state, car, DT));
-      }
-      stepSimulation(this.state, this.inputs, this.ctx, DT);
-      this.onLocalUpdate(this.state, this.state.events.splice(0));
-      return;
-    }
-
-    for (const slot of this.peers.values()) {
-      const input = slot.controls?.take();
-      if (input) this.inputs.set(slot.peerId, input);
-    }
-    const packet = this.stream.step();
-    const events = this.state.events.splice(0);
-    this.onLocalUpdate(this.state, events);
-    this.batchEvents.push(...events);
-    if (!packet) return;
-    // Legacy peers and guests needing recovery also see the events between updates.
-    this.state.events = this.batchEvents;
-    const deliver = this.stream.delivery(packet);
-    for (const slot of this.peers.values()) {
-      if (slot.dc?.readyState !== 'open' || slot.compact === undefined) continue;
-      sendRaceData(slot.dc, deliver(slot, slot.dc.bufferedAmount));
-    }
-    this.batchEvents.length = 0;
-    this.state.events = [];
-  }
-
-  private broadcastSnapshot(change?: 'ready' | SimContext): void {
-    const events = this.state.events.splice(0);
-    this.onLocalUpdate(this.state, events);
-    this.state.events = this.batchEvents.concat(events);
-    const announce = this.stream.announcement(change);
-    for (const slot of this.peers.values()) {
-      if (slot.dc?.readyState !== 'open' || slot.compact === undefined) continue;
-      sendRaceData(slot.dc, announce(slot, slot.peerId));
-    }
-    this.batchEvents.length = 0;
-    this.state.events = [];
-  }
-
-  private sendToPeer(slot: HostPeerSlot, msg: ServerMessage): void {
-    if (slot.dc && slot.dc.readyState === 'open') {
-      slot.dc.send(JSON.stringify(msg));
-    }
-  }
-
-  private syncBots(): void {
-    const humanCount = this.state.cars.filter((c) => !c.isBot).length;
-    const desiredBots = clamp(this.state.config.botCount, 0, MAX_PLAYERS - humanCount);
-    const bots = this.state.cars.filter((c) => c.isBot);
-
-    while (bots.length > desiredBots) {
-      const rem = bots.pop()!;
-      const idx = this.state.cars.findIndex((c) => c.id === rem.id);
-      if (idx >= 0) this.state.cars.splice(idx, 1);
-      this.inputs.delete(rem.id);
-    }
-
-    const track = TRACKS[this.state.config.trackId];
-    while (bots.length < desiredBots) {
-      const botId = `bot_${++this.botCounter}`;
-      const used = new Set(this.state.cars.map((c) => c.name));
-      const botName = BOT_NAMES.find((n) => !used.has(n)) ?? `BOT ${this.botCounter}`;
-      const botCar: CarState = createCarState({
-        id: botId,
-        name: botName,
-        color: this.pickUniqueColor(),
-        carClass: P2P_BOT_CLASSES[(this.botCounter - 1) % P2P_BOT_CLASSES.length],
-        isBot: true,
-        slotIndex: this.state.cars.length,
-        track,
-      });
-      this.state.cars.push(botCar);
-      bots.push(botCar);
-    }
-  }
-
-  private pickUniqueColor(preferred?: string): string {
-    const used = new Set(this.state.cars.map((c) => c.color.toLowerCase()));
-    if (preferred && /^#[0-9a-f]{6}$/i.test(preferred) && !used.has(preferred.toLowerCase())) {
-      return preferred;
-    }
-    for (const c of CAR_PALETTE) {
-      if (!used.has(c.toLowerCase())) return c;
-    }
-    return preferred ?? CAR_PALETTE[0];
   }
 }
 

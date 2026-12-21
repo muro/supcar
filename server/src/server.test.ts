@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import type { ClientMessage, ServerMessage } from '@supcar/shared';
+import { RACE_STREAM, type ClientMessage, type ServerMessage } from '@supcar/shared';
 import { createSupcarServer, SupcarServerHandle } from './index.js';
 
 function waitForMessage<T extends ServerMessage['type']>(
@@ -15,7 +15,8 @@ function waitForMessage<T extends ServerMessage['type']>(
       reject(new Error(`Timed out waiting for message type "${expectedType}"`));
     }, timeoutMs);
 
-    const onMsg = (raw: WebSocket.RawData) => {
+    const onMsg = (raw: WebSocket.RawData, binary: boolean) => {
+      if (binary) return;
       const msg = JSON.parse(raw.toString()) as ServerMessage;
       if (msg.type === expectedType) {
         const typed = msg as Extract<ServerMessage, { type: T }>;
@@ -115,6 +116,12 @@ describe('SUPCAR local Wi-Fi server', () => {
     expect(s1.state.phase).toBe('countdown');
     expect(s2.state.phase).toBe('countdown');
 
+    // The pong confirms the server has already processed the guest's command.
+    sendMsg(ws2, { type: 'return_to_lobby' });
+    sendMsg(ws2, { type: 'ping', t: 1 });
+    await waitForMessage(ws2, 'pong');
+    expect(handle.rooms.getRoomByCode(joined1.roomCode)?.state.phase).toBe('countdown');
+
     // Host returns everyone to the shared lobby cleanly mid-match
     const lobby1Promise = waitForMessage(ws1, 'state', (m) => m.state.phase === 'lobby');
     const lobby2Promise = waitForMessage(ws2, 'state', (m) => m.state.phase === 'lobby');
@@ -125,6 +132,57 @@ describe('SUPCAR local Wi-Fi server', () => {
 
     ws1.close();
     ws2.close();
+  });
+
+  it('resumes the same Wi-Fi driver, score and host role after the socket drops', async () => {
+    handle = await createSupcarServer({ port: 0, host: '127.0.0.1' });
+    const url = `ws://127.0.0.1:${handle.port}/ws`;
+    const first = new WebSocket(url);
+    const welcome = await waitForMessage(first, 'welcome');
+    expect(welcome.resumeToken).toBeTruthy();
+    sendMsg(first, { type: 'create_room', name: 'DUKE', color: '#ff3b30', botCount: 0 });
+    const start = await waitForMessage(first, 'room_joined');
+    const room = handle.rooms.getRoomByCode(start.roomCode)!;
+    room.startMatch();
+    room.state.phase = 'racing';
+    room.state.phaseTimer = 120;
+    room.state.cars[0].score = 777;
+    const disconnected = new Promise(resolve => [...handle!.wss.clients][0].once('close', resolve));
+    first.terminate();
+    await disconnected;
+    expect(room.state.cars[0].connected).toBe(false);
+    const second = new WebSocket(url);
+    const replacement = await waitForMessage(second, 'welcome');
+    expect(replacement.resumeToken).not.toBe(welcome.resumeToken);
+    sendMsg(second, { type: 'resume_room', token: welcome.resumeToken!, stream: RACE_STREAM });
+    const resumed = await waitForMessage(second, 'room_joined');
+    expect(resumed).toMatchObject({
+      roomCode: start.roomCode, playerId: start.playerId,
+      state: { hostId: start.playerId, phase: 'racing', cars: [{ id: start.playerId, score: 777, connected: true }] },
+    });
+    expect(room.humanCount).toBe(1);
+    sendMsg(second, { type: 'leave_room' });
+    await waitForMessage(second, 'room_list');
+    expect(handle.rooms.getRoomByCode(start.roomCode)).toBeUndefined();
+    second.close();
+  });
+
+  it('keeps Quick Play out of host-created rooms and other modes', async () => {
+    handle = await createSupcarServer({ port: 0, host: '127.0.0.1' });
+    const url = `ws://127.0.0.1:${handle.port}/ws`;
+    const host = new WebSocket(url);
+    const quick = new WebSocket(url);
+    await Promise.all([waitForMessage(host, 'welcome'), waitForMessage(quick, 'welcome')]);
+    sendMsg(host, { type: 'create_room', name: 'A', color: '#ff3b30', isPublic: true, mode: 'sumo', trackId: 'amiga_circuit' });
+    const sumo = await waitForMessage(host, 'room_joined');
+    expect(sumo.state.config.trackId).toBe('thunderdome_arena');
+    sendMsg(quick, { type: 'join_quick', name: 'B', color: '#00d4ff' });
+    const joined = await waitForMessage(quick, 'room_joined');
+    expect(joined.roomCode).not.toBe(sumo.roomCode);
+    expect(joined.state.phase).toBe('countdown');
+    expect(joined.state.config).toMatchObject({ mode: 'race', trackId: 'amiga_circuit' });
+    host.close();
+    quick.close();
   });
 
   it('matches Quick Play players into the same public room and replaces a bot when full', async () => {

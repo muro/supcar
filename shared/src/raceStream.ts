@@ -8,7 +8,7 @@ import { TRACKS } from './tracks.js';
 import { DT, MAX_PLAYERS, type CarState, type GameState, type PlayerInput, type ServerMessage } from './types.js';
 
 // Host race updates require reliable, ordered delivery. Change this version when replay rules change.
-export const RACE_STREAM = 1;
+export const RACE_STREAM = 2;
 const BATCH = 3;
 const HEADER = 5; // batch length + host tick
 const COUNT_MASK = 3;
@@ -70,7 +70,7 @@ function buildGrid(grid: Grid): GameState {
   state.time = grid.time;
   const track = TRACKS[grid.config.trackId];
   state.cars = grid.cars.map((car, slotIndex) =>
-    Object.assign(createCarState({ ...car, track, slotIndex }), car));
+    Object.assign(createCarState({ ...car, track, slotIndex, totalSlots: grid.cars.length }), car));
   if (grid.start) resetCarsForMatch(state, grid.start);
   return state;
 }

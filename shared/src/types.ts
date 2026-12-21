@@ -1,4 +1,5 @@
 export const TICK_RATE = 60;
+export const LAN_RECONNECT_MS = 15_000;
 export const DT = 1 / TICK_RATE;
 export const SNAPSHOT_RATE = 20;
 export const MAX_PLAYERS = 6;
@@ -795,6 +796,7 @@ export interface LanInfo {
 
 export type ClientMessage =
   | { type: 'list_rooms' }
+  | { type: 'resume_room'; token: string; stream: number }
   | {
       type: 'join_quick';
       stream?: number;
@@ -860,7 +862,7 @@ export type ClientMessage =
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
-  | { type: 'welcome'; playerId: string }
+  | { type: 'welcome'; playerId: string; resumeToken?: string }
   | { type: 'room_list'; rooms: RoomSummary[] }
   | { type: 'room_joined'; roomCode: string; playerId: string; state: GameState }
   | { type: 'state'; state: GameState }

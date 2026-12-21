@@ -105,12 +105,27 @@ export function getGarageLevel(xp: number): number {
   return Math.floor(Math.sqrt(Math.max(0, xp) / 80)) + 1;
 }
 
-export function recordMatchReward(
+// Ticks increase across rematches but start over in a new room. Keep this
+// instance through a reconnect so a repeated results screen cannot pay twice.
+export class RoomRewards {
+  private lastTick = -1;
+
+  constructor(private readonly profile: GarageProfile) {}
+
+  collect(state: GameState, playerId: string | null) {
+    if (state.phase !== 'finished' || this.lastTick === state.tick) return;
+    const car = state.cars.find(c => c.id === playerId);
+    if (!car) return;
+    this.lastTick = state.tick;
+    return recordMatchReward(this.profile, state, car);
+  }
+}
+
+function recordMatchReward(
   profile: GarageProfile,
   state: GameState,
-  localCar: CarState | undefined
+  localCar: CarState
 ): { xpEarned: number; scrapEarned: number } {
-  if (!localCar) return { xpEarned: 0, scrapEarned: 0 };
   const won =
     state.config.mode === 'boss_raid'
       ? Boolean(state.coopVictory)

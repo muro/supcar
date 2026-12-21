@@ -10,6 +10,7 @@ import {
   CosmeticLoadout,
   GameEvent,
   GameState,
+  LAN_RECONNECT_MS,
   LanInfo,
   normalizeAngle,
   PlayerInput,
@@ -27,7 +28,8 @@ export type TransportMode = 'ws' | 'phone_host' | 'phone_guest';
 export interface NetworkCallbacks {
   onServerStatus: (online: boolean) => void;
   onRoomList: (rooms: RoomSummary[]) => void;
-  onRoomJoined: (roomCode: string, state: GameState, mode: TransportMode) => void;
+  onRoomJoined: (roomCode: string, state: GameState, mode: TransportMode, resumed?: boolean) => void;
+  onReconnecting?: (active: boolean) => void;
   onState: (state: GameState, newEvents: GameEvent[]) => void;
   onError: (message: string) => void;
   onPeerCountChange: (count: number) => void;
@@ -40,6 +42,8 @@ export class NetworkClient {
   private lanReader?: RaceReader;
   private readonly lanSchedule = new InputSchedule();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private resumeToken?: string;
+  private recovery?: { token: string; timer: ReturnType<typeof setTimeout> };
   private readonly callbacks: NetworkCallbacks;
   private seenEventId = 0;
 
@@ -79,6 +83,7 @@ export class NetworkClient {
       this.lanReader = reader;
 
       ws.addEventListener('open', () => {
+        if (ws !== this.ws) return;
         this.serverAvailable = true;
         this.callbacks.onServerStatus(true);
         ws.send(JSON.stringify({ type: 'list_rooms' } satisfies ClientMessage));
@@ -86,6 +91,7 @@ export class NetworkClient {
       });
 
       ws.addEventListener('message', (ev) => {
+        if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
         let msg: ServerMessage;
         try {
           const decoded = reader.receive(ev.data);
@@ -102,10 +108,25 @@ export class NetworkClient {
       });
 
       ws.addEventListener('close', () => {
+        if (ws !== this.ws) return;
         this.serverAvailable = false;
         this.callbacks.onServerStatus(false);
+        if (this.mode === 'ws' && this.latestState) {
+          this.clearRace();
+          if (this.resumeToken) {
+            this.recovery = {
+              token: this.resumeToken,
+              timer: setTimeout(() => {
+                this.leaveSession();
+                this.callbacks.onError('Lost the Wi-Fi host. Join the lobby again.');
+              }, LAN_RECONNECT_MS),
+            };
+            this.callbacks.onReconnecting?.(true);
+          } else this.callbacks.onError('Lost the Wi-Fi host. Join the lobby again.');
+        }
+        this.resumeToken = undefined;
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(() => this.connect(), 3500);
+        this.reconnectTimer = setTimeout(() => this.connect(), this.recovery ? 1000 : 3500);
       });
     } catch {
       this.serverAvailable = false;
@@ -257,7 +278,9 @@ export class NetworkClient {
     this.inPhoneLobby = false;
     if (this.mode === 'ws' && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'leave_room' } satisfies ClientMessage));
+      if (this.recovery) this.ws.close(); // Ignore a resume response already in flight.
     }
+    this.endRecovery();
     if (this.phoneHost) {
       this.phoneHost.stop();
       this.phoneHost = null;
@@ -267,42 +290,32 @@ export class NetworkClient {
       this.phoneGuest = null;
       guest.close();
     }
+    this.clearRace();
+    this.mode = 'ws';
+    this.callbacks.onPeerCountChange(0);
+  }
+
+  private endRecovery(): void {
+    if (!this.recovery) return;
+    clearTimeout(this.recovery.timer);
+    this.recovery = undefined;
+    this.callbacks.onReconnecting?.(false);
+  }
+
+  private clearRace(): void {
+    this.playerId = null;
     this.latestState = null;
     this.prevState = null;
     this.predictedCar = null;
     this.pendingInputs = [];
     this.lanSchedule.reset();
-    this.mode = 'ws';
-    this.callbacks.onPeerCountChange(0);
+    this.lastSnapshotTime = 0;
+    this.snapshotIntervalMs = 50;
   }
 
   send(msg: ClientMessage): void {
     if (this.mode === 'phone_host' && this.phoneHost) {
-      if (msg.type === 'input') {
-        this.phoneHost.setHostInput(msg.input);
-      } else if (msg.type === 'start_match' || msg.type === 'rematch') {
-        this.phoneHost.startMatch();
-      } else if (msg.type === 'return_to_lobby') {
-        this.phoneHost.returnToLobby();
-      } else if (msg.type === 'toggle_ready') {
-        this.phoneHost.toggleReady(this.phoneHost.hostPlayerId);
-      } else if (msg.type === 'update_player') {
-        this.phoneHost.updatePlayer(this.phoneHost.hostPlayerId, {
-          name: msg.name,
-          color: msg.color,
-          carClass: msg.carClass,
-          cosmetics: msg.cosmetics,
-        });
-      } else if (msg.type === 'update_config') {
-        this.phoneHost.updateConfig({
-          trackId: msg.trackId,
-          mode: msg.mode,
-          weather: msg.weather,
-          botCount: msg.botCount,
-          laps: msg.laps,
-          isPublic: msg.isPublic,
-        });
-      }
+      this.phoneHost.handleCommand(this.phoneHost.hostPlayerId, msg);
       return;
     }
 
@@ -355,16 +368,10 @@ export class NetworkClient {
     }
 
     const track = TRACKS[this.latestState.config.trackId];
-    if (this.latestState.config.mode !== 'sumo') {
-      stepSingleCarMovement(
-        this.predictedCar,
-        input,
-        track,
-        dt,
-        this.latestState.weather,
-        this.latestState.surfaceZones
-      );
-    }
+    stepSingleCarMovement(
+      this.predictedCar, input, track, dt, this.latestState.weather,
+      this.latestState.surfaceZones, this.latestState.config.mode
+    );
     this.pendingInputs.push({ input: { ...input }, dt });
     if (this.pendingInputs.length > 30) {
       this.pendingInputs.shift();
@@ -468,6 +475,8 @@ export class NetworkClient {
   }
 
   private handleServerMessage(msg: ServerMessage, source: TransportMode): void {
+    // Keep the LAN socket's token even while the user plays a separate phone game.
+    if (source === 'ws' && msg.type === 'welcome') this.resumeToken = msg.resumeToken;
     if (source === 'ws' && this.mode !== 'ws') {
       if (msg.type === 'room_list') this.callbacks.onRoomList(msg.rooms);
       return;
@@ -476,11 +485,21 @@ export class NetworkClient {
     switch (msg.type) {
       case 'welcome':
         this.playerId = msg.playerId;
+        if (source === 'ws' && this.recovery) {
+          if (msg.resumeToken) {
+            this.send({ type: 'resume_room', token: this.recovery.token, stream: RACE_STREAM });
+          } else {
+            this.endRecovery();
+            this.callbacks.onError('This Wi-Fi host cannot resume the race. Join the lobby again.');
+          }
+        }
         break;
       case 'room_list':
         this.callbacks.onRoomList(msg.rooms);
         break;
-      case 'room_joined':
+      case 'room_joined': {
+        const resumed = Boolean(this.recovery);
+        this.endRecovery();
         this.lanSchedule.reset();
         this.pendingInputs = [];
         this.mode = source;
@@ -490,8 +509,9 @@ export class NetworkClient {
         this.latestState = msg.state;
         this.lastSnapshotTime = performance.now();
         this.predictedCar = null;
-        this.callbacks.onRoomJoined(msg.roomCode, msg.state, source);
+        this.callbacks.onRoomJoined(msg.roomCode, msg.state, source, resumed);
         break;
+      }
       case 'state':
         // A snapshot can still be in flight after leaving. Only room_joined opens a session.
         if (source === this.mode && msg.state.roomCode === this.latestState?.roomCode) {
@@ -502,6 +522,7 @@ export class NetworkClient {
         this.pingMs = Math.round(performance.now() - msg.t);
         break;
       case 'error':
+        this.endRecovery();
         this.callbacks.onError(msg.message);
         break;
     }
@@ -546,10 +567,8 @@ export class NetworkClient {
         this.pendingInputs = this.pendingInputs.filter((p) => p.input.seq > serverCar.lastInputSeq);
         const replayed: CarState = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
         const track = TRACKS[state.config.trackId];
-        if (state.config.mode !== 'sumo') {
-          for (const pending of this.pendingInputs) {
-            stepSingleCarMovement(replayed, pending.input, track, pending.dt, state.weather, state.surfaceZones);
-          }
+        for (const pending of this.pendingInputs) {
+          stepSingleCarMovement(replayed, pending.input, track, pending.dt, state.weather, state.surfaceZones, state.config.mode);
         }
 
         const err = Math.hypot(replayed.x - this.predictedCar.x, replayed.y - this.predictedCar.y);

@@ -599,6 +599,21 @@ describe('SUPCAR shared simulation', () => {
     expect(state.missiles[0].flared).toBe(true);
   });
 
+  it('keeps one bomb when the carrier is wrecked before detonation and respawns', () => {
+    const f = makeRaceState('thunderdome_arena', 'bomb_tag');
+    const { p1, p2, state } = f;
+    p1.hasBomb = true;
+    p1.hp = 1;
+    state.mines.push({ id: 42, ownerId: p2.id, x: p1.x, y: p1.y, armTimer: 0, ttl: 10 });
+    runTicks(f, 1);
+    expect(p1.alive).toBe(false);
+    expect(p1.hasBomb).toBe(false);
+    expect(p2.hasBomb).toBe(true);
+    runTicks(f, 240);
+    expect(p1.alive).toBe(true);
+    expect(state.cars.filter(c => c.hasBomb).map(c => c.id)).toEqual([p2.id]);
+  });
+
   it('runs Co-op War Rig Boss Raid, Voltage Ring Sumo, Hot-Fuse Bomb Tag, and Vault Crown Heist cleanly', () => {
     // 1. Co-op Boss Raid: friendly fire disabled & destroying boss triggers coopVictory
     const raid = makeRaceState('amiga_circuit', 'boss_raid');
