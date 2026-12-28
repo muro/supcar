@@ -146,11 +146,13 @@ describe('SUPCAR local Wi-Fi server', () => {
     room.startMatch();
     room.state.phase = 'racing';
     room.state.phaseTimer = 120;
+    room.tick(); // Award the starting checkpoint before setting the score to preserve.
     room.state.cars[0].score = 777;
     const disconnected = new Promise(resolve => [...handle!.wss.clients][0].once('close', resolve));
     first.terminate();
     await disconnected;
     expect(room.state.cars[0].connected).toBe(false);
+    room.tick(); // The race continues while the driver reconnects.
     const second = new WebSocket(url);
     const replacement = await waitForMessage(second, 'welcome');
     expect(replacement.resumeToken).not.toBe(welcome.resumeToken);
