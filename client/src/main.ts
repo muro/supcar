@@ -19,6 +19,9 @@ import {
   MG_LOCK_DELAY,
   RECOVERY_NITRO_COST,
   RoomSummary,
+  queryTrackPoint,
+  snowCover,
+  SURFACES,
   SpecialWeaponType,
   TRACKS,
   trackForMode,
@@ -43,13 +46,6 @@ import { NetworkClient } from './network.js';
 import { renderQrSvg } from './qr.js';
 import { isCameraQrScanSupported, QrCameraScanner } from './qrScanner.js';
 import { GameRenderer } from './renderer.js';
-import {
-  loadSavedStyle,
-  saveVisualStyle,
-  VISUAL_STYLE_LIST,
-  VISUAL_STYLES,
-  VisualStyleId,
-} from './themes.js';
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -96,6 +92,16 @@ function formatTimer(seconds: number): string {
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
 
+const weaponIcons: Record<SpecialWeaponType, string> = {
+  track_missile: 'M18 37L35 20Q42 14 50 14Q50 22 44 29L27 46L26 52L22 48L22 42L16 42L12 38ZM14 44L20 50L11 53Z',
+  mine: 'M14 32a18 18 0 1 0 36 0a18 18 0 1 0 -36 0 M20 32a12 12 0 1 1 24 0a12 12 0 1 1 -24 0 M26 32a6 6 0 1 0 12 0a6 6 0 1 0 -12 0',
+  caltrops: 'M32 10L36 31L53 45L35 39L32 53L29 39L11 45L28 31Z',
+  oil_slick: 'M32 11Q47 30 47 38a15 15 0 1 1 -30 0Q17 30 32 11',
+  ripsaw: 'M32 10L37 18L48 16L46 27L54 32L46 37L48 48L37 46L32 54L27 46L16 48L18 37L10 32L18 27L16 16L27 18ZM26 32a6 6 0 1 0 12 0a6 6 0 1 0 -12 0',
+  emp_pulse: 'M36 10L16 35H29L26 54L48 26H35Z',
+  orbit_missiles: 'M25 19a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M14 40a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M36 40a7 7 0 1 0 14 0a7 7 0 1 0 -14 0',
+};
+
 function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: string; sub: string } {
   if (!weapon) return { main: 'MG', sub: 'FIRE' };
   if (weapon === 'mine') return { main: `MINE ×${ammo}`, sub: 'DROP' };
@@ -123,7 +129,6 @@ function bootstrap(): void {
   }
 
   const canvas = byId<HTMLCanvasElement>('game-canvas');
-  let selectedStyle: VisualStyleId = loadSavedStyle();
   const vehicleCanvas = byId<HTMLCanvasElement>('vehicle-model');
   const still = byId<HTMLImageElement>('vehicle-still');
   let studio: ToyStudio | undefined;
@@ -134,7 +139,7 @@ function bootstrap(): void {
     vehicleCanvas.hidden = true;
     still.hidden = false;
   }
-  const renderer = new GameRenderer(canvas, selectedStyle, studio);
+  const renderer = new GameRenderer(canvas, studio);
   const camera = createCamera();
   const sound = new SoundEngine();
   const feel = new GameFeelEngine();
@@ -148,9 +153,6 @@ function bootstrap(): void {
 
   const connBadge = byId<HTMLElement>('conn-badge');
   const gamepadBadge = byId<HTMLElement>('gamepad-badge');
-  const stylePill = byId<HTMLElement>('style-pill');
-  const styleDialog = byId<HTMLDialogElement>('style-dialog');
-  const styleModalGrid = byId<HTMLElement>('style-modal-grid');
   const garagePill = byId<HTMLElement>('garage-pill');
   const nameInput = byId<HTMLInputElement>('player-name-input');
   const joinDialog = byId<HTMLDialogElement>('join-dialog');
@@ -213,6 +215,7 @@ function bootstrap(): void {
   const btnStartMatch = byId<HTMLButtonElement>('btn-start-match');
 
   const hudRank = byId<HTMLElement>('hud-rank');
+  const hudField = byId<HTMLElement>('hud-field');
   const hudScore = byId<HTMLElement>('hud-score');
   const hudTimer = byId<HTMLElement>('hud-timer');
   const hudLapLabel = byId<HTMLElement>('hud-lap-label');
@@ -229,8 +232,10 @@ function bootstrap(): void {
   const hudNitroFill = byId<HTMLElement>('hud-nitro-fill');
   const hudMgStatus = byId<HTMLElement>('hud-mg-status');
   const hudWeapon = byId<HTMLElement>('hud-weapon');
-  const muteIcon = byId<HTMLElement>('mute-icon');
 
+  const weaponName = byId('weapon-name');
+  const weaponAmmo = byId('weapon-ammo');
+  const weaponGlyph = document.querySelector<SVGPathElement>('#weapon-glyph')!;
   const touchControlsEl = byId<HTMLElement>('touch-controls');
   const directStickWrap = byId<HTMLElement>('direct-stick-wrap');
   const lrButtonsWrap = byId<HTMLElement>('lr-buttons-wrap');
@@ -291,7 +296,7 @@ function bootstrap(): void {
   const dlgTiltActions = byId<HTMLElement>('dlg-tilt-actions');
   const dlgControlsStatus = byId<HTMLElement>('dlg-controls-status');
 
-  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog, styleDialog]) {
+  for (const dlg of [pauseDialog, lanDialog, p2pDialog, controlsDialog, garageDialog]) {
     dlg.addEventListener('close', () => {
       dlg.returnValue = '';
       scanner.stop();
@@ -308,8 +313,7 @@ function bootstrap(): void {
       lanDialog.open ||
       p2pDialog.open ||
       controlsDialog.open ||
-      garageDialog.open ||
-      styleDialog.open
+      garageDialog.open
     ) {
       return;
     }
@@ -322,12 +326,18 @@ function bootstrap(): void {
 
   // Persisted racer prefs & Local Garage Passport
   const garage = loadGarageProfile();
-  let selectedColor: string =
-    localStorage.getItem('supcar_color') || CAR_PALETTE[0];
   const savedClass = localStorage.getItem('supcar_class') as CarClassId | null;
-  let selectedClass: CarClassId = savedClass && CAR_CLASSES[savedClass] ? savedClass : 'balanced';
+  let selectedClass: CarClassId = savedClass && CAR_CLASSES[savedClass] ? savedClass : 'light';
+  const factoryPaint = () => selectedClass === 'balanced' ? CAR_PALETTE[1] : CAR_PALETTE[0];
+  // Keep the matching swatch selected for drivers who picked an older shade.
+  const savedPaint = localStorage.getItem('supcar_color');
+  const previousPalette = ['#ff3b30', '#00d4ff', '#ffd60a', '#32d74b', '#ff9f0a', '#bf5af2'];
+  let selectedColor: string = savedPaint
+    ? CAR_PALETTE[previousPalette.indexOf(savedPaint)] ?? savedPaint
+    : factoryPaint();
   let selectedMode: GameModeId = 'race';
   let selectedTrack: TrackId = 'amiga_circuit';
+  let selectedWeather: WeatherSetting = 'dynamic';
   let worldBannerTimer: ReturnType<typeof setTimeout> | null = null;
   const showWorldBanner = (text: string, color = '#ffd60a') => {
     worldEventBanner.textContent = text;
@@ -405,55 +415,6 @@ function bootstrap(): void {
   };
   syncGarageUI();
 
-  const applyVisualStyle = (styleId: VisualStyleId) => {
-    selectedStyle = styleId;
-    saveVisualStyle(styleId);
-    renderer.setStyle(styleId);
-    const spec = VISUAL_STYLES[styleId];
-    stylePill.textContent = spec.shortLabel;
-    byId('btn-open-style').title = `Track style · ${spec.label}`;
-    document.body.classList.toggle('toybox', styleId === 'toybox');
-    for (const el of styleModalGrid.querySelectorAll<HTMLButtonElement>('[data-style-id]')) {
-      const active = el.dataset.styleId === styleId;
-      el.classList.toggle('is-active', active);
-      el.setAttribute('aria-checked', String(active));
-    }
-  };
-
-  const buildStylePickers = () => {
-    styleModalGrid.innerHTML = '';
-    for (const spec of VISUAL_STYLE_LIST) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'style-card';
-      card.dataset.styleId = spec.id;
-      card.setAttribute('role', 'radio');
-      card.innerHTML = `<img src="${spec.previewUrl}" alt="${spec.label}" loading="lazy" /><div class="style-card-body"><span class="style-card-title">${spec.number} ${spec.label}</span><span class="style-card-sub">${spec.tagline}</span></div>`;
-      card.addEventListener('click', () => {
-        sound.unlock();
-        applyVisualStyle(spec.id);
-        styleDialog.close();
-      });
-      styleModalGrid.appendChild(card);
-    }
-    applyVisualStyle(selectedStyle);
-  };
-  buildStylePickers();
-
-  byId('btn-open-style').addEventListener('click', () => {
-    sound.unlock();
-    styleDialog.showModal();
-  });
-  byId('btn-hud-style').addEventListener('click', () => {
-    sound.unlock();
-    styleDialog.showModal();
-  });
-  byId('btn-pause-style').addEventListener('click', () => {
-    pauseDialog.close();
-    sound.unlock();
-    styleDialog.showModal();
-  });
-
   byId('btn-open-garage').addEventListener('click', () => {
     sound.unlock();
     syncGarageUI();
@@ -471,21 +432,58 @@ function bootstrap(): void {
 
   const outlines = new Map<TrackId, string>();
   for (const track of Object.values(TRACKS)) {
-    const path = track.samples.filter((_, i) => i % 3 === 0)
-      .map(s => `${(100 * s.x / track.worldWidth).toFixed(1)},${(72 * s.y / track.worldHeight).toFixed(1)}`);
+    const scale = Math.min(100 / track.worldWidth, 72 / track.worldHeight);
+    const project = (s: { x: number; y: number }) => {
+      const x = 50 + (s.x - track.worldWidth / 2) * scale;
+      const y = 36 + (s.y - track.worldHeight / 2) * scale;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    };
+    const path = track.samples.filter((_, i) => i % 3 === 0).map(project);
     const outline = 'M' + path.join('L') + 'Z';
+    const lanes = track.shortcuts.map(lane => `<path stroke-width="3" stroke-dasharray="5 3" d="M${lane.points.map(project).join('L')}"/>`).join('');
     outlines.set(track.id, outline);
     const button = document.createElement('button');
     button.dataset.homeTrack = track.id;
     button.className = 'seg-btn';
-    button.innerHTML = `<svg viewBox="0 0 100 72" aria-hidden="true"><path d="${outline}"/></svg>${track.name}`;
+    button.innerHTML = `<svg viewBox="0 0 100 72" aria-hidden="true"><path d="${outline}"/>${lanes}</svg>${track.name}`;
     homeTrackPicker.append(button);
   }
+  const weatherNames = { clear: 'Sun', rain: 'Rain', snow: 'Snow', night: 'Night' };
+  const homeWeather = byId('home-weather');
+  for (const option of weatherSelector.querySelectorAll('button')) {
+    const button = option.cloneNode(true) as HTMLButtonElement;
+    homeWeather.append(button);
+    button.addEventListener('click', () => {
+      selectedWeather = button.dataset.weather as WeatherSetting;
+      syncTrackPickerUI();
+    });
+  }
   const syncTrackPickerUI = () => {
+    const track = TRACKS[selectedTrack];
+    const forecast = selectedWeather === 'dynamic'
+      ? track.conditions.map(w => weatherNames[w]).join(' / ') : weatherNames[selectedWeather];
+    byId('track-conditions').textContent = 'Track · ' + forecast;
+    byId('track-description').textContent = track.subtitle;
+    const dynamic = track.conditions[0] === 'night' ? 'Night race with passing rain showers.' :
+      track.conditions[0] === 'snow' ? 'Snow showers and sunny spells. The ice stays all race.' :
+      'Clear skies with passing rain showers.';
+    byId('weather-note').textContent = {
+      dynamic,
+      clear: 'Clear skies and good visibility.',
+      rain: 'Brake earlier on wet roads, especially on steel and cobbles.',
+      snow: 'Stay on the packed snow. Deep snow slows you down.',
+      night: 'Watch the road markers in your headlights.',
+    }[selectedWeather];
+    for (const button of homeWeather.querySelectorAll('button')) {
+      const active = button.dataset.weather === selectedWeather;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
     byId('track-name').textContent = TRACKS[selectedTrack].name;
     byId('track-outline').querySelector('path')!.setAttribute('d', outlines.get(selectedTrack)!);
     for (const btn of homeTrackPicker.querySelectorAll<HTMLButtonElement>('[data-home-track]')) {
       btn.classList.toggle('is-active', btn.dataset.homeTrack === selectedTrack);
+      btn.setAttribute('aria-pressed', String(btn.dataset.homeTrack === selectedTrack));
       const id = btn.dataset.homeTrack as TrackId;
       btn.disabled = trackForMode(selectedMode, id) !== id;
     }
@@ -516,8 +514,7 @@ function bootstrap(): void {
   }
   syncModeUI();
 
-  const classes: CarClassId[] = ['balanced', 'bike', 'heavy', 'light', 'chariot'];
-  const numbers = { balanced: '07', bike: '01', heavy: '04', light: '02', chariot: '05' };
+  const classes: CarClassId[] = ['light', 'balanced', 'bike', 'heavy', 'chariot'];
   const traits = {
     balanced: 'Rally · All-rounder', bike: 'Bike · Side strikes', heavy: 'Truck · Armored plow',
     light: 'Coupe · Drift turbo', chariot: 'Chariot · Wheel blades',
@@ -525,13 +522,16 @@ function bootstrap(): void {
   const syncClassUI = () => {
     const spec = CAR_CLASSES[selectedClass];
     byId('class-name').textContent = spec.label;
-    byId('racing-number').textContent = numbers[selectedClass];
     classTagline.textContent = `${traits[selectedClass]} · ${spec.maxHp} HP`;
-    if (!studio) still.src = `./assets/toybox/${selectedClass}.webp`;
+    if (!studio) still.src = `./assets/rally/${selectedClass}.webp`;
   };
   const stepClass = (direction: number) => {
     selectedClass = classes[(classes.indexOf(selectedClass) + direction + classes.length) % classes.length];
     localStorage.setItem('supcar_class', selectedClass);
+    if (!localStorage.getItem('supcar_color')) {
+      selectedColor = factoryPaint();
+      renderSwatches();
+    }
     syncClassUI();
   };
   byId('prev-class').addEventListener('click', () => stepClass(-1));
@@ -546,7 +546,7 @@ function bootstrap(): void {
   // Build car paint swatches
   const renderSwatches = () => {
     if (!studio) {
-      const hues = [0, 185, 48, 122, 27, 276];
+      const hues = [0, 222, 48, 138, 27, 276];
       still.style.filter = `hue-rotate(${hues[CAR_PALETTE.findIndex(hex => hex === selectedColor)] ?? 0}deg)`;
     }
     colorPicker.innerHTML = '';
@@ -588,10 +588,10 @@ function bootstrap(): void {
   function toggleMute() {
     sound.unlock();
     const muted = sound.toggleMute();
-    muteIcon.textContent = muted ? 'MUTE' : 'SFX';
-    const button = byId('btn-home-mute');
-    button.setAttribute('aria-label', muted ? 'Enable sound' : 'Mute sound');
-    button.querySelector('use')!.setAttribute('href', muted ? '#i-muted' : '#i-speaker');
+    for (const button of [byId('btn-home-mute'), byId('btn-hud-mute')]) {
+      button.setAttribute('aria-label', muted ? 'Enable sound' : 'Mute sound');
+      button.querySelector('use')!.setAttribute('href', muted ? '#i-muted' : '#i-speaker');
+    }
   }
   const input = new InputController({
     initialMode: initialSteerMode,
@@ -717,7 +717,7 @@ function bootstrap(): void {
     },
     onReconnecting: (active) => {
       if (active) {
-        for (const dialog of [pauseDialog, lanDialog, controlsDialog, garageDialog, styleDialog]) dialog.close();
+        for (const dialog of [pauseDialog, lanDialog, controlsDialog, garageDialog]) dialog.close();
         syncScreens(null);
         reconnectDialog.showModal();
       } else reconnectDialog.close();
@@ -970,7 +970,7 @@ function bootstrap(): void {
 
     if (state.phase !== 'lobby' && !roomOverlay.hidden && lanDialog.open) lanDialog.close();
     lastRenderedPhase = state.phase;
-    byId('btn-hud-invite').hidden = byId('btn-pause-invite').hidden = net.mode === 'phone_guest';
+    byId('btn-pause-invite').hidden = net.mode === 'phone_guest';
     homeOverlay.hidden = true;
     roomOverlay.hidden = state.phase !== 'lobby';
     hudOverlay.hidden = state.phase !== 'countdown' && state.phase !== 'racing';
@@ -980,9 +980,10 @@ function bootstrap(): void {
     if (state.phase === 'lobby') {
       if (pauseDialog.open) pauseDialog.close();
       const isHost = state.hostId === net.playerId;
-      if (isHost && (state.config.mode !== selectedMode || state.config.trackId !== selectedTrack)) {
+      if (isHost && (state.config.mode !== selectedMode || state.config.trackId !== selectedTrack || state.config.weather !== selectedWeather)) {
         selectedMode = state.config.mode;
         selectedTrack = state.config.trackId;
+        selectedWeather = state.config.weather;
         syncTrackPickerUI();
         syncModeUI();
       }
@@ -1127,7 +1128,7 @@ function bootstrap(): void {
     const localCar = state.cars.find((c) => c.id === net.playerId);
 
     for (const ev of newEvents) {
-      renderer.spawnEventEffects(ev);
+      renderer.spawnEventEffects(ev, net.playerId);
 
       const dist = localCar ? Math.hypot(ev.x - localCar.x, ev.y - localCar.y) : 300;
       const distRatio = Math.min(1, dist / 950);
@@ -1232,7 +1233,8 @@ function bootstrap(): void {
     const rank = sorted.findIndex((c) => c.id === localCar.id) + 1;
 
     const targetLaps = state.config.laps ?? DEFAULT_LAPS;
-    setText(hudRank, `${rank}/${state.cars.length}`);
+    setText(hudRank, String(rank));
+    setText(hudField, ` / ${state.cars.length}`);
     setText(hudScore, String(localCar.score));
     setText(hudTimer, formatTimer(state.phaseTimer));
 
@@ -1279,7 +1281,7 @@ function bootstrap(): void {
           ? '#ff3b30'
           : '#ffd60a'
         : hpPct > 50
-          ? '#32d74b'
+          ? 'var(--text)'
           : hpPct > 25
             ? '#ffd60a'
             : '#ff3b30';
@@ -1287,6 +1289,7 @@ function bootstrap(): void {
 
     const lockProgress = localCar.mgTargetId ? Math.min(1, localCar.mgLockTime / MG_LOCK_DELAY) : 0;
     hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
+    let showStatus = true;
     if (localCar.launchVz > 0 && localCar.nitro >= RECOVERY_NITRO_COST) {
       const button = input.gamepadName || !touchControlsEl.hidden ? 'NITRO' : 'SHIFT';
       setText(hudMgStatus, `TAP ${button} TO RECOVER`);
@@ -1320,16 +1323,28 @@ function bootstrap(): void {
       setText(hudMgStatus, 'DAMAGED · STOP TO REPAIR');
       hudMgStatus.classList.add('is-damaged');
     } else {
-      setText(hudMgStatus, state.weather === 'rain' ? 'RAIN · WATCH PUDDLES' : 'AUTO-MG READY');
+      const road = queryTrackPoint(TRACKS[state.config.trackId], localCar.x, localCar.y);
+      const surface = snowCover(road.material, state.weather === 'snow', !road.isOnRoad);
+      const hint = surface === 'ice' ? 'ICE · BRAKE EARLY' : surface === 'powder' ? 'DEEP SNOW' :
+        surface === 'ford' ? 'SHALLOW FORD' : state.weather === 'rain' ? 'RAIN · WATCH PUDDLES' :
+        surface !== 'asphalt' && surface !== 'concrete' ? SURFACES[surface].label.toUpperCase() : '';
+      showStatus = localCar.z <= 1 && !!hint;
+      if (showStatus) setText(hudMgStatus, hint);
     }
+    if (hudMgStatus.hidden === showStatus) hudMgStatus.hidden = !showStatus;
 
     const fl = weaponLabel(localCar.weapon, localCar.weaponAmmo);
     setText(fireBtnLabel, fl.main);
     setText(fireBtnSub, fl.sub);
     // The touch fire button already shows the equipped item and ammo.
     hudWeapon.hidden = !touchControlsEl.hidden || !localCar.weapon || !localCar.alive;
-    if (!hudWeapon.hidden) {
-      setText(hudWeapon, `${fl.main}  ·  ${input.gamepadName ? 'A' : 'SPACE'} TO FIRE`);
+    if (!hudWeapon.hidden && localCar.weapon) {
+      const [label, ammo] = fl.main.split(' ×');
+      setText(weaponName, label);
+      setText(weaponAmmo, ammo ? '×' + ammo : fl.sub);
+      hudWeapon.title = (input.gamepadName ? 'A' : 'Space') + ' to fire';
+      const glyph = weaponIcons[localCar.weapon];
+      if (weaponGlyph.getAttribute('d') !== glyph) weaponGlyph.setAttribute('d', glyph);
     }
 
     const count = Math.min(4, state.killFeed.length);
@@ -1358,7 +1373,7 @@ function bootstrap(): void {
         cosmetics: garage.equipped,
         mode: selectedMode,
         trackId: chosenTrack,
-        weather: 'dynamic',
+        weather: selectedWeather,
         botCount: 0,
         laps: DEFAULT_LAPS,
         isPublic: true,
@@ -1372,7 +1387,7 @@ function bootstrap(): void {
         config: {
           trackId: chosenTrack,
           mode: selectedMode,
-          weather: 'dynamic',
+          weather: selectedWeather,
           botCount: 0,
           laps: DEFAULT_LAPS,
           isPublic: true,
@@ -1387,7 +1402,7 @@ function bootstrap(): void {
     sound.unlock();
     showError('');
     const chosenTrack = selectedTrack;
-    if (net.serverAvailable && selectedMode === 'race' && chosenTrack === 'amiga_circuit') {
+    if (net.serverAvailable && selectedMode === 'race' && chosenTrack === 'amiga_circuit' && selectedWeather === 'dynamic') {
       net.send({
         type: 'join_quick',
         name: getDriverName(),
@@ -1404,7 +1419,7 @@ function bootstrap(): void {
         config: {
           trackId: chosenTrack,
           mode: selectedMode,
-          weather: 'dynamic',
+          weather: selectedWeather,
           botCount: 5,
           laps: DEFAULT_LAPS,
           isPublic: true,
@@ -1442,7 +1457,7 @@ function bootstrap(): void {
     const preview = document.createElement('img');
     preview.alt = '';
     preview.loading = 'lazy';
-    preview.src = `./assets/toybox/${b.dataset.lobbyClass}.webp`;
+    preview.src = `./assets/rally/${b.dataset.lobbyClass}.webp`;
     b.prepend(preview);
     b.addEventListener('click', () => {
       const carClass = b.dataset.lobbyClass as CarClassId;
@@ -1587,14 +1602,10 @@ function bootstrap(): void {
   });
 
   byId('btn-home-controls').addEventListener('click', () => controlsDialog.showModal());
-  byId('btn-hud-controls').addEventListener('click', () => controlsDialog.showModal());
   byId('btn-hud-mute').addEventListener('click', toggleMute);
   byId('btn-home-mute').addEventListener('click', toggleMute);
   byId('btn-pause-invite').addEventListener('click', () => {
     pauseDialog.close();
-    byId('btn-hud-invite').click();
-  });
-  byId('btn-hud-invite').addEventListener('click', () => {
     if (net.mode === 'phone_host') {
       void openPhoneHostInviteDialog();
     } else if (net.serverAvailable) {
@@ -1834,8 +1845,7 @@ function bootstrap(): void {
         renderer.height,
         dt,
         feel.cameraPunch,
-        feel.cameraTiltRad,
-        selectedStyle === 'toybox'
+        feel.cameraTiltRad
       );
       const racingNow = renderState.phase === 'racing' && Boolean(focusCar?.alive);
       sound.updateEngine(
@@ -1856,7 +1866,7 @@ function bootstrap(): void {
       } else {
         sound.music.stop();
       }
-      renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001, undefined, feel);
+      renderer.render(renderState, net.playerId, camera, dt, nowMs * 0.001, undefined, feel, !worldEventBanner.hidden);
     }
     requestAnimationFrame(tickFrame);
   };

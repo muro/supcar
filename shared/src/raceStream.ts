@@ -8,7 +8,7 @@ import { TRACKS } from './tracks.js';
 import { DT, MAX_PLAYERS, type CarState, type GameState, type PlayerInput, type ServerMessage } from './types.js';
 
 // Host race updates require reliable, ordered delivery. Change this version when replay rules change.
-export const RACE_STREAM = 2;
+export const RACE_STREAM = 3;
 const BATCH = 3;
 const HEADER = 5; // batch length + host tick
 const COUNT_MASK = 3;

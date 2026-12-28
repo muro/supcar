@@ -1,3 +1,4 @@
+import { initialWeather, isWeather } from './surfaces.js';
 import { computeBotInput } from './bots.js';
 import { RemoteControls, type InputRoute } from './controls.js';
 import {
@@ -30,6 +31,7 @@ interface Driver extends RacePeer {
   controls: RemoteControls;
 }
 
+const BOT_PAINT: Record<CarClassId, number> = { balanced: 1, light: 5, bike: 3, heavy: 4, chariot: 2 };
 const BOT_CLASSES: CarClassId[] = ['bike', 'chariot', 'heavy', 'light', 'balanced'];
 
 // Both hosts use the same room rules and physics. The transport supplies a
@@ -171,10 +173,8 @@ export class HostedRace {
       if (TRACKS[preferred].isArena || TRACKS[config.trackId].isArena) config.trackId = preferred;
     }
     config.trackId = trackForMode(config.mode, change.trackId ?? config.trackId);
-    if (change.weather === 'clear' || change.weather === 'rain' || change.weather === 'dynamic') {
-      config.weather = change.weather;
-      this.state.weather = change.weather === 'rain' ? 'rain' : 'clear';
-    }
+    if (isWeather(change.weather)) config.weather = change.weather;
+    this.state.weather = initialWeather(TRACKS[config.trackId], config.weather);
     if (typeof change.botCount === 'number' && Number.isFinite(change.botCount)) {
       config.botCount = clamp(Math.round(change.botCount), 0, MAX_PLAYERS - 1);
     }
@@ -263,8 +263,9 @@ export class HostedRace {
     while (bots.length < desired) {
       const id = 'bot_' + ++this.botCounter;
       const name = BOT_NAMES.find(n => !cars.some(c => c.name === n)) ?? 'BOT ' + this.botCounter;
+      const carClass = BOT_CLASSES[(this.botCounter - 1) % BOT_CLASSES.length];
       const bot = createCarState({
-        id, name, color: this.pickColor(), carClass: BOT_CLASSES[(this.botCounter - 1) % BOT_CLASSES.length],
+        id, name, color: this.pickColor(CAR_PALETTE[BOT_PAINT[carClass]]), carClass,
         isBot: true, slotIndex: cars.length, track,
       });
       cars.push(bot);

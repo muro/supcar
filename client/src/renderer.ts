@@ -2,6 +2,7 @@ import type { ToyStudio } from './toybox/studio.js';
 import {
   BossState,
   CAR_LENGTH,
+  CAR_PALETTE,
   CAR_WIDTH,
   CarState,
   evaluateDrawbridge,
@@ -23,16 +24,15 @@ import {
   TRACKS,
   TrackDefinition,
   TrackId,
+  riverCenter,
+  snowCover,
 } from '@supcar/shared';
 import { cameraBounds, CameraState } from './camera.js';
 import { GameFeelEngine } from './feel.js';
 import { RaceResolution } from './resolution.js';
-import {
-  StyleTextureBank,
-  VISUAL_STYLES,
-  VisualStyleId,
-  VisualStyleSpec,
-} from './themes.js';
+import { drawLandscape, drawSurroundings, signalLight, rallyLights, drawVerge, drawAsphalt, drawRoadsidePines, loadRallyArt, rally } from './rally.js';
+import { drawCrossings, drawDebris, paving } from './roadArt.js';
+import { woodland, rainAmount } from './scenery.js';
 
 interface Particle {
   x: number;
@@ -72,18 +72,25 @@ const FLAME_PALETTE: Record<FlameColorId, [string, string]> = {
   gold: ['#ffd60a', '#ffffff'],
 };
 
+// The offline sheet uses the same overhead projection as the live models.
+// Rows are vehicle classes, columns follow CAR_PALETTE.
+const fleetRow = { light: 0, balanced: 1, heavy: 2, bike: 3, chariot: 4 };
+
 export class GameRenderer {
+  private readonly fleet = new Image();
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly resolution = new RaceResolution();
   private sizeChanged = true;
-  private trackCache?: { id: TrackId; canvas: HTMLCanvasElement };
+  private trackCache?: { id: TrackId; live: boolean; snow: boolean; canvas: HTMLCanvasElement };
+  private wetness?: number;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private scorchCanvas: HTMLCanvasElement | null = null;
   private scorchCtx: CanvasRenderingContext2D | null = null;
   private scorchTrackId: TrackId | null = null;
   private grainCanvas: HTMLCanvasElement | null = null;
-  private styleId: VisualStyleId = 'toybox';
-  private readonly textureBank: StyleTextureBank;
+  private readonly castLights = rallyLights();
+  private readonly art: ReturnType<typeof loadRallyArt>;
   private particles: Particle[] = [];
   private popups: FloatingText[] = [];
   private skids: SkidMark[] = [];
@@ -92,32 +99,14 @@ export class GameRenderer {
   width = 1;
   height = 1;
 
-  constructor(canvas: HTMLCanvasElement, initialStyle: VisualStyleId = 'toybox', private readonly studio?: ToyStudio) {
+  constructor(canvas: HTMLCanvasElement, private readonly studio?: ToyStudio) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D Canvas context unavailable');
     this.ctx = ctx;
     new ResizeObserver(() => { this.sizeChanged = true; }).observe(canvas);
-    this.styleId = initialStyle;
-    this.textureBank = new StyleTextureBank((loadedStyle) => {
-      if (loadedStyle === this.styleId) this.trackCache = undefined;
-    });
-    this.textureBank.getTextures(initialStyle);
-  }
-
-  setStyle(styleId: VisualStyleId): void {
-    if (this.styleId === styleId) return;
-    this.styleId = styleId;
-    this.trackCache = undefined;
-    this.textureBank.getTextures(styleId);
-  }
-
-  getStyle(): VisualStyleId {
-    return this.styleId;
-  }
-
-  private get styleSpec(): VisualStyleSpec {
-    return VISUAL_STYLES[this.styleId];
+    if (!studio) this.fleet.src = './assets/rally/fleet.webp';
+    this.art = loadRallyArt(() => { this.trackCache = undefined; });
   }
 
   private ensureScorchCanvas(track: TrackDefinition): void {
@@ -180,6 +169,7 @@ export class GameRenderer {
   }
 
   clearEffects(): void {
+    this.wetness = undefined;
     this.resolution.reset();
     this.particles = [];
     this.popups = [];
@@ -190,7 +180,7 @@ export class GameRenderer {
     }
   }
 
-  spawnEventEffects(ev: GameEvent): void {
+  spawnEventEffects(ev: GameEvent, localPlayerId: string | null): void {
     switch (ev.type) {
       case 'mg_fire':
         this.addParticle(ev.x, ev.y, (Math.random() - 0.5) * 90, (Math.random() - 0.5) * 90, 4, '#fff275', 0.08);
@@ -297,7 +287,7 @@ export class GameRenderer {
       case 'boss_defeated': {
         const radius = ev.value ?? 85;
         this.stampScorch(ev.x, ev.y, ev.type === 'wreck' || ev.type === 'supersonic_demo' ? 42 : 28, 0.42);
-        const pal = this.styleSpec.palette.explosionColors;
+        const pal = rally.explosionColors;
         this.particles.push({
           x: ev.x,
           y: ev.y,
@@ -327,9 +317,6 @@ export class GameRenderer {
         if (ev.label) this.addPopup(ev.x, ev.y - 18, ev.label, ev.type === 'supersonic_demo' ? '#00f5d4' : '#ff595e');
         break;
       }
-      case 'announce':
-        if (ev.label) this.addPopup(ev.x, ev.y - 24, ev.label, '#ffd60a');
-        break;
       case 'intercept':
         this.addPopup(ev.x, ev.y - 12, 'INTERCEPT!', '#00f5d4');
         break;
@@ -339,10 +326,10 @@ export class GameRenderer {
           const ang = (i / 10) * Math.PI * 2;
           this.addParticle(ev.x, ev.y, Math.cos(ang) * 110, Math.sin(ang) * 110, 3.5, '#38ef7d', 0.3);
         }
-        if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#70e000');
+        if (ev.label && ev.actorId === localPlayerId) this.addPopup(ev.x, ev.y - 20, ev.label, '#b6edb0');
         break;
       case 'checkpoint':
-        if (ev.label) this.addPopup(ev.x, ev.y - 20, ev.label, '#00d4ff');
+        if (ev.label && ev.actorId === localPlayerId) this.addPopup(ev.x, ev.y - 20, ev.label, '#a1f3cd');
         break;
       case 'lap':
       case 'bomb_pass':
@@ -366,13 +353,12 @@ export class GameRenderer {
     dt: number,
     nowSec: number,
     previewTrackId?: TrackId,
-    feel?: GameFeelEngine
+    feel?: GameFeelEngine,
+    hazardBannerVisible = false
   ): void {
     const ctx = this.ctx;
     const trackId: TrackId = state?.config.trackId ?? previewTrackId ?? 'amiga_circuit';
     const track = TRACKS[trackId];
-    const spec = this.styleSpec;
-    const pal = spec.palette;
     const fxDt = dt * (feel?.fxTimeScale ?? 1);
 
     this.ensureScorchCanvas(track);
@@ -383,35 +369,64 @@ export class GameRenderer {
       y >= view.top - margin && y <= view.bottom + margin;
     const atEdge = view.left < 0 || view.top < 0 ||
       view.right > track.worldWidth || view.bottom > track.worldHeight;
-    if (atEdge) {
-      ctx.fillStyle = pal.groundFallback;
-      ctx.fillRect(0, 0, this.width, this.height);
-    }
-
     ctx.save();
     ctx.translate(this.width * 0.5 + cam.shakeX, this.height * 0.5 + cam.shakeY);
     if (cam.tiltRad) ctx.rotate(cam.tiltRad);
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    // 1. Pre-rendered style-skinned track canvas (with Nano Banana textures, scenery, river, shortcuts, Karussell!)
-    const trackCanvas = this.getTrackCanvas(track);
-    if (atEdge && this.styleId === 'toybox') {
-      // A large repeating pattern can force the whole race canvas into software
-      // rendering. Draw only visible tiles that extend beyond the opaque track.
-      const ground = this.textureBank.getTextures('toybox').ground;
-      if (ground) {
-        const w = ground.naturalWidth, h = ground.naturalHeight;
-        for (let y = Math.floor(view.top / h) * h; y < view.bottom; y += h) {
-          for (let x = Math.floor(view.left / w) * w; x < view.right; x += w) {
-            if (x < 0 || y < 0 || x + w > track.worldWidth || y + h > track.worldHeight) {
-              ctx.drawImage(ground, x, y);
-            }
-          }
-        }
-      }
+    // Cover the area outside the track without drawing the whole meadow twice.
+    const { branches, villa, forest, meadow } = this.art;
+    const live = !!this.studio?.available && !!branches && !!(woodland(track) ? forest : meadow && villa);
+    const weather = state?.weather ?? track.conditions[0];
+    const snow = weather === 'snow' || track.landscape === 'alpine';
+    const night = weather === 'night' || (state?.config.weather === 'dynamic' && track.conditions[0] === 'night');
+    const dusk = state?.config.weather === 'dynamic' && track.landscape === 'sawmill';
+    const trackCanvas = this.getTrackCanvas(track, live, snow);
+    const rain = this.wetness = rainAmount(this.wetness, weather, dt);
+    if (atEdge) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(view.left, view.top, view.right - view.left, view.bottom - view.top);
+      ctx.rect(0, 0, track.worldWidth, track.worldHeight);
+      ctx.clip('evenodd');
+      drawSurroundings(ctx, track, this.art, view, live, snow);
+      ctx.restore();
     }
     ctx.drawImage(trackCanvas, 0, 0);
+    if (live) {
+      this.studio.drawLandscape(ctx, track, view, branches, villa, this.reducedMotion.matches ? 0 : nowSec,
+        rain, snow, this.canvas.width, this.canvas.height);
+    }
+    if (rain > 0) {
+      ctx.save();
+      ctx.globalAlpha = rain;
+      ctx.fillStyle = 'rgba(28, 53, 90, 0.29)';
+      ctx.fillRect(view.left, view.top, view.right - view.left, view.bottom - view.top);
+      ctx.restore();
+    }
+
+    if (weather === 'clear' && !dusk) {
+      ctx.fillStyle = '#ffbc5220';
+      ctx.fillRect(view.left, view.top, view.right - view.left, view.bottom - view.top);
+    }
+    if (night) {
+      ctx.fillStyle = '#081330a3';
+      ctx.fillRect(view.left, view.top, view.right - view.left, view.bottom - view.top);
+      for (let i = 0; i < track.samples.length; i += 15) {
+        const p = track.samples[i];
+        const offset = p.halfWidthL + p.shoulderL;
+        const x = p.x - offset * p.nx, y = p.y - offset * p.ny;
+        if (!inView(x, y, 128)) continue;
+        const pool = ctx.createRadialGradient(x, y, 0, x, y, 128);
+        pool.addColorStop(0, '#ffcc7288');
+        pool.addColorStop(1, '#ffbb6100');
+        ctx.fillStyle = pool;
+        ctx.fillRect(x - 128, y - 128, 256, 256);
+        ctx.fillStyle = '#fff1bb';
+        ctx.fillRect(x - 3, y - 3, 7, 7);
+      }
+    }
 
     // 1a-0. Permanent per-match scorch craters & skid layer!
     if (this.scorchCanvas) {
@@ -428,21 +443,18 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(ford.x, ford.y);
       ctx.rotate(ford.angle);
-      ctx.fillStyle = 'rgba(14, 165, 233, 0.42)';
-      ctx.fillRect(-ford.length * 0.5, -ford.width * 0.5, ford.length, ford.width);
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
-      ctx.lineWidth = 3;
-      const shift = (nowSec * 42) % 36;
-      for (let fy = -ford.width * 0.44; fy < ford.width * 0.44; fy += 34) {
-        ctx.beginPath();
-        ctx.moveTo(-ford.length * 0.4, fy + shift * 0.35);
-        ctx.lineTo(ford.length * 0.4, fy + shift * 0.35 - 12);
-        ctx.stroke();
+      ctx.fillStyle = '#36999780';
+      ctx.fillRect(-ford.length / 2, -ford.width / 2, ford.length, ford.width);
+      ctx.strokeStyle = '#cef4e6a6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < 66; i++) {
+        const x = ((i * 47.37) % (ford.length - 35)) - ford.length / 2 + 4;
+        const y = (i * 114.3 + i * i * 7.81 + nowSec * 44) % ford.width - ford.width / 2;
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + 9, y + 3, x + 9 + i % 18, y + Math.sin(i) * 5);
       }
-      ctx.fillStyle = 'rgba(224, 242, 254, 0.78)';
-      ctx.font = '900 13px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('WATER FORD', 0, 4);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -469,7 +481,7 @@ export class GameRenderer {
 
     // 2b. Live Freight Train Crossing rails & side ramp (train body draws above cars/ground below)
     if (track.trainCrossing) {
-      this.drawTrainRailsAndGates(ctx, track, state?.time ?? nowSec, nowSec, trainSwitch);
+      this.drawTrainRailsAndGates(ctx, track, state?.time ?? nowSec, nowSec, view, trainSwitch);
       this.drawJumpRamps(ctx, [track.trainCrossing.sideJumpRamp]);
     }
 
@@ -536,15 +548,7 @@ export class GameRenderer {
           ctx.fill();
           ctx.stroke();
         } else {
-          ctx.fillStyle = '#475569';
-          ctx.strokeStyle = '#fb923c';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(0, 0, d.radius - 2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#fb923c';
-          ctx.fillRect(-5, -2, 10, 4);
+          drawDebris(ctx, track.debris);
         }
         ctx.restore();
       }
@@ -613,6 +617,15 @@ export class GameRenderer {
       // 7. Continuous car trails
       this.updateCarTrails(state, dt);
 
+      if (night || dusk || snow || rain > 0) {
+        ctx.save();
+        if (!night && !snow && !dusk) ctx.globalAlpha = rain;
+        for (const car of state.cars) {
+          if (inView(car.x, car.y, 96)) this.castLights(ctx, car, night);
+        }
+        ctx.restore();
+      }
+
       // 7b. Freight Train Body (ground cars hit it, airborne jumping cars fly over it!)
       if (track.trainCrossing) {
         this.drawTrainBody(ctx, track, state.time, trainSwitch);
@@ -625,7 +638,7 @@ export class GameRenderer {
 
       // 8. Cars (sorted by jump height z!)
       const visible = (car: CarState) => inView(car.x, car.y, 128 + car.z);
-      if (this.styleId === 'toybox') this.studio?.prepareRace(state.cars, visible);
+      this.studio?.prepareRace(state.cars, visible);
       const sortedCars = state.cars.filter(visible).sort((a, b) => a.z - b.z);
       for (const car of sortedCars) {
         const isLocal = car.id === localPlayerId;
@@ -660,10 +673,9 @@ export class GameRenderer {
 
       // 10. Bullets (glowing tracers + heavy flak pellets)
       ctx.save();
-      if (this.styleId === 'cyberpunk') ctx.globalCompositeOperation = 'lighter';
       ctx.lineCap = 'round';
       for (const b of state.bullets) {
-        ctx.strokeStyle = b.ownerId === 'boss' ? '#ff595e' : b.flak ? '#ff9f0a' : pal.bulletColor;
+        ctx.strokeStyle = b.ownerId === 'boss' ? '#ff595e' : b.flak ? '#ff9f0a' : rally.bulletColor;
         ctx.lineWidth = b.ownerId === 'boss' ? 4.5 : b.flak ? 4.2 : 3.2;
         ctx.beginPath();
         ctx.moveTo(b.x, b.y);
@@ -721,8 +733,22 @@ export class GameRenderer {
         ctx.lineTo(-10, 3.5);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = '#f8fafc';
+        const metal = ctx.createLinearGradient(0, -4, 0, 4);
+        metal.addColorStop(0, '#475066');
+        metal.addColorStop(0.32, '#ffffeb');
+        metal.addColorStop(0.65, '#acc4de');
+        metal.addColorStop(1, '#303755');
+        ctx.fillStyle = metal;
         ctx.fillRect(-10, -4, 18, 8);
+        for (const side of [-1, 1]) {
+          ctx.fillStyle = '#eae7d3';
+          ctx.beginPath();
+          ctx.moveTo(-10, side * 3);
+          ctx.lineTo(-13, side * 8);
+          ctx.lineTo(-8, side * 8);
+          ctx.lineTo(-3, side * 3);
+          ctx.fill();
+        }
         ctx.fillStyle = '#ff3b30';
         ctx.beginPath();
         ctx.moveTo(8, -4.5);
@@ -734,32 +760,42 @@ export class GameRenderer {
       }
     }
 
-    // 12. Particles (with minimum mobile size & style glow/cartoon bursts!)
+    // 12. Keep particles visible at small scales.
     this.updateAndDrawParticles(ctx, fxDt, cam.zoom);
 
     ctx.restore();
 
-    // 12b. Style-specific atmospheric overlay (Cyberpunk night tint, film grain, vignette)
-    this.drawStylePostProcess(ctx, nowSec);
+    // Grain and vignette stay in screen space.
+    this.drawFilmOverlay(ctx, nowSec);
 
-    // 12c. Crisp Screen-Space Combat Popups (always readable >= 18px on 390px phones!)
+    // Keep the most recent combat labels legible in a packed field.
     this.updateAndDrawPopupsScreenSpace(ctx, fxDt, cam);
 
-    // 12d. Unreal Tournament Kinetic Center Slam Announcer!
-    if (feel?.activeSlam) {
+    if (feel?.activeSlam && !hazardBannerVisible) {
       this.drawAnnounceSlam(ctx, feel.activeSlam);
     }
 
     // 13. Screen-space Speed Lines during Boost / Slingshot / Supersonic + Weather Rain + Overdrive vignette
-    if (localCar && localCar.alive && (localCar.boosting || localCar.slingshotTimer > 0 || localCar.supersonic)) {
-      this.drawSpeedLines(
-        ctx,
-        nowSec,
-        localCar.supersonic ? '#ffffff' : localCar.slingshotTimer > 0 ? '#ffd60a' : '#00f5d4'
-      );
-    }
-    if (state?.weather === 'rain') {
+    if (localCar?.alive) this.drawSpeedLines(ctx, nowSec, localCar);
+    if (rain > 0) {
+      ctx.save();
+      ctx.globalAlpha = rain;
       this.drawRainOverlay(ctx, nowSec);
+      ctx.restore();
+    }
+    if (weather === 'snow') {
+      const time = this.reducedMotion.matches ? 0 : nowSec;
+      ctx.fillStyle = '#ffffffca';
+      ctx.beginPath();
+      const n = Math.min(360, Math.round(this.width * this.height / 3400));
+      for (let i = 0; i < n; i++) {
+        const x = (i * 183.63 + time * (24 + i % 13)) % (this.width + 50) - 25 + Math.sin(time + i) * 18;
+        const y = (i * 54.72 + time * (48 + i % 71)) % this.height;
+        const radius = 0.9 + i % 4 * 0.46;
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      }
+      ctx.fill();
     }
     if (state?.overdriveActive || state?.suddenDeath) {
       const grad = ctx.createRadialGradient(
@@ -781,7 +817,7 @@ export class GameRenderer {
       if (localCar && localCar.alive) {
         if (state.config.mode === 'race' || state.config.mode === 'leash') {
           const cp = track.checkpoints[localCar.nextCheckpoint];
-          this.drawOffscreenPointer(ctx, cp.x, cp.y, cam, '#00f5d4');
+          this.drawOffscreenPointer(ctx, cp.x, cp.y, cam, '#a1f3cd');
         } else if (state.config.mode === 'boss_raid' && state.boss?.alive) {
           this.drawOffscreenPointer(ctx, state.boss.x, state.boss.y, cam, '#ff3b30');
         } else if (state.config.mode === 'crown' && state.crown) {
@@ -793,153 +829,22 @@ export class GameRenderer {
           this.drawOffscreenPointer(ctx, drop.x, drop.y, cam, '#ffd60a');
         }
       }
-      this.drawMinimap(ctx, track, state, localPlayerId);
+      if (state.phase === 'racing') this.drawMinimap(ctx, track, state, localPlayerId);
     }
   }
 
-  private getTrackCanvas(track: TrackDefinition): HTMLCanvasElement {
-    // A single 3400 × 2400 track uses 31 MiB. Release it when switching tracks.
-    if (this.trackCache?.id === track.id) return this.trackCache.canvas;
-
-    const spec = this.styleSpec;
-    const pal = spec.palette;
-    const textures = this.textureBank.getTextures(this.styleId);
+  private getTrackCanvas(track: TrackDefinition, live: boolean, snow: boolean): HTMLCanvasElement {
+    // Keep a single full-size canvas even when the weather changes.
+    if (this.trackCache?.id === track.id && this.trackCache.live === live && this.trackCache.snow === snow) return this.trackCache.canvas;
 
     const off = document.createElement('canvas');
     off.width = track.worldWidth;
     off.height = track.worldHeight;
     const c = off.getContext('2d')!;
 
-    // Ground base: seamless Nano Banana style texture tiled across the whole world!
-    c.fillStyle = pal.groundFallback;
-    c.fillRect(0, 0, track.worldWidth, track.worldHeight);
-    if (textures.ground) {
-      const pat = c.createPattern(textures.ground, 'repeat');
-      if (pat) {
-        c.fillStyle = pat;
-        c.fillRect(0, 0, track.worldWidth, track.worldHeight);
-      }
-    }
-    if (pal.groundTint) {
-      c.fillStyle = pal.groundTint;
-      c.fillRect(0, 0, track.worldWidth, track.worldHeight);
-    }
-
-    // Full Canyon Gorge River running across Drawbridge Gorge (style-tinted!)
-    if (typeof track.riverX === 'number') {
-      const rx = track.riverX;
-      c.fillStyle = pal.riverDeep;
-      c.fillRect(rx - 102, 0, 204, track.worldHeight);
-      c.fillStyle = pal.riverMid;
-      c.fillRect(rx - 74, 0, 148, track.worldHeight);
-      c.strokeStyle = 'rgba(224, 242, 254, 0.38)';
-      c.lineWidth = 4;
-      for (let ry = 20; ry < track.worldHeight; ry += 70) {
-        c.beginPath();
-        c.moveTo(rx - 44, ry);
-        c.quadraticCurveTo(rx, ry + 18, rx + 44, ry);
-        c.stroke();
-      }
-      // Steep rocky riverbanks
-      c.fillStyle = pal.rockBase;
-      c.fillRect(rx - 114, 0, 14, track.worldHeight);
-      c.fillRect(rx + 100, 0, 14, track.worldHeight);
-    }
-
-    // Baked World Scenery styled per active VisualStyle!
-    const [shx, shy] = pal.shadowOffset;
-    const isToy = this.styleId === 'toybox';
-    const isCartoon = this.styleId === 'cartoon';
-    const isGhibli = this.styleId === 'ghibli';
-    const isCyber = this.styleId === 'cyberpunk';
-    for (const sc of track.scenery) {
-      if (isToy && this.studio) {
-        // The original point scatter only checks distance between centers, even for wide buildings.
-        if (sc.w < 60 && track.scenery.some(stand => stand.w > 100 &&
-            Math.abs(sc.x - stand.x) < stand.w / 2 + sc.w && Math.abs(sc.y - stand.y) < stand.h + sc.h)) continue;
-        if (this.studio.drawScenery(c, sc)) continue;
-      }
-      c.save();
-      c.translate(sc.x, sc.y);
-      c.rotate(sc.angle);
-      if (sc.kind === 'grandstand') {
-        c.fillStyle = `rgba(0,0,0,${pal.shadowAlpha})`;
-        c.fillRect(-sc.w * 0.5 + shx, -sc.h * 0.5 + shy, sc.w, sc.h);
-        c.fillStyle = isCyber ? '#14192d' : isGhibli ? '#e7d8c9' : '#263040';
-        c.strokeStyle = isCartoon ? pal.outline : isCyber ? '#00f5d4' : '#94a3b8';
-        c.lineWidth = isCartoon ? 3.5 : 2.6;
-        c.fillRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
-        c.strokeRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
-        // Tiered rows + colorful crowd dots!
-        const crowdColors = isCyber
-          ? ['#ff2a85', '#00f5d4', '#ffd60a', '#a855f7', '#ffffff']
-          : ['#ff3b30', '#ffd60a', '#00d4ff', '#32d74b', '#f8fafc', '#ff9f0a'];
-        for (let row = 0; row < 3; row++) {
-          const ry = -sc.h * 0.34 + row * 16;
-          c.fillStyle = isCyber ? '#1e293b' : '#334155';
-          c.fillRect(-sc.w * 0.46, ry - 4, sc.w * 0.92, 10);
-          for (let px = -sc.w * 0.42; px < sc.w * 0.44; px += 12) {
-            c.fillStyle = crowdColors[Math.abs(Math.round(px + row * 7)) % crowdColors.length];
-            c.beginPath();
-            c.arc(px, ry + 1, 3.2, 0, Math.PI * 2);
-            c.fill();
-          }
-        }
-      } else if (sc.kind === 'building') {
-        c.fillStyle = `rgba(0,0,0,${pal.shadowAlpha})`;
-        c.fillRect(-sc.w * 0.5 + shx, -sc.h * 0.5 + shy, sc.w, sc.h);
-        c.fillStyle = isGhibli ? '#c85a32' : isCyber ? '#161b33' : isCartoon ? '#d4a373' : '#334155';
-        c.strokeStyle = isCartoon ? pal.outline : isCyber ? '#ff2a85' : '#cbd5e1';
-        c.lineWidth = isCartoon ? 3.5 : 2.4;
-        c.fillRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
-        c.strokeRect(-sc.w * 0.5, -sc.h * 0.5, sc.w, sc.h);
-        c.fillStyle = isGhibli ? '#fef3c7' : isCyber ? '#00f5d4' : '#ff3b30';
-        c.fillRect(-sc.w * 0.48, -sc.h * 0.48, sc.w * 0.96, 8);
-      } else if (sc.kind === 'tree') {
-        c.fillStyle = pal.treeShadow;
-        c.beginPath();
-        c.arc(shx, shy, sc.w * 0.85, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = pal.treeOuter;
-        c.beginPath();
-        c.arc(0, 0, sc.w * 0.85, 0, Math.PI * 2);
-        c.fill();
-        if (isCartoon || isCyber) {
-          c.strokeStyle = pal.outline;
-          c.lineWidth = isCartoon ? 3 : 1.6;
-          c.stroke();
-        }
-        c.fillStyle = pal.treeMid;
-        c.beginPath();
-        c.arc(-3, -3, sc.w * 0.55, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = pal.treeHighlight;
-        c.beginPath();
-        c.arc(-5, -5, sc.w * 0.26, 0, Math.PI * 2);
-        c.fill();
-      } else if (sc.kind === 'rock') {
-        c.fillStyle = `rgba(0,0,0,${pal.shadowAlpha})`;
-        c.beginPath();
-        c.arc(shx * 0.8, shy * 0.8, sc.w * 0.72, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = pal.rockBase;
-        c.beginPath();
-        c.arc(0, 0, sc.w * 0.72, 0, Math.PI * 2);
-        c.fill();
-        if (isCartoon) {
-          c.strokeStyle = pal.outline;
-          c.lineWidth = 3;
-          c.stroke();
-        }
-        c.fillStyle = pal.rockHighlight;
-        c.beginPath();
-        c.arc(-4, -4, sc.w * 0.35, 0, Math.PI * 2);
-        c.fill();
-      }
-      c.restore();
-    }
-
-    const roadPattern = textures.road ? c.createPattern(textures.road, 'repeat') : null;
+    drawLandscape(c, track, this.art, live, snow);
+    const roadPattern = this.art.road ? c.createPattern(this.art.road, 'repeat') : null;
+    roadPattern?.setTransform(new DOMMatrix().scale(0.82));
 
     if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
       const cx = track.arenaCenter.x;
@@ -947,34 +852,27 @@ export class GameRenderer {
       const r = track.arenaBaseRadius;
 
       // Outer structural barrier rim
-      c.fillStyle = pal.barrier;
+      c.fillStyle = rally.barrier;
       c.beginPath();
       c.arc(cx, cy, r + 14, 0, Math.PI * 2);
       c.fill();
 
       // Hazard apron
-      c.fillStyle = pal.shoulder;
+      c.fillStyle = paving(c, snow ? 'powder' : track.shoulderMaterial);
       c.beginPath();
       c.arc(cx, cy, r, 0, Math.PI * 2);
       c.fill();
 
-      // Main combat deck using Nano Banana road texture!
-      c.fillStyle = roadPattern ?? pal.roadFallback;
+      // Main combat deck
+      c.fillStyle = paving(c, snowCover(track.samples[0].material, snow, false));
       c.beginPath();
       c.arc(cx, cy, r - 40, 0, Math.PI * 2);
       c.fill();
-      if (pal.roadTint) {
-        c.fillStyle = pal.roadTint;
-        c.fill();
-      }
-      if (pal.roadEdgeGlow || isCartoon) {
-        c.strokeStyle = pal.roadEdgeGlow ?? pal.outline;
-        c.lineWidth = isCartoon ? 4 : 3.5;
-        c.stroke();
-      }
+      c.fillStyle = rally.roadTint;
+      c.fill();
 
       // Concentric arena rings & crosshair markings
-      c.strokeStyle = isCyber ? 'rgba(0, 245, 212, 0.25)' : 'rgba(255, 255, 255, 0.14)';
+      c.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       c.lineWidth = 3;
       for (const frac of [0.3, 0.58, 0.84]) {
         c.beginPath();
@@ -997,90 +895,18 @@ export class GameRenderer {
       c.fill();
       c.stroke();
 
-      this.trackCache = { id: track.id, canvas: off };
+      this.trackCache = { id: track.id, live, snow, canvas: off };
       return off;
     }
 
     const samples = track.samples;
     const n = samples.length;
 
-    // Helper: draw variable-width closed ribbon polygon from per-sample left/right offsets!
-    const fillRibbon = (
-      getLeft: (i: number) => number,
-      getRight: (i: number) => number,
-      fillStyle: string | CanvasPattern
-    ) => {
-      // One nonzero fill keeps antialiasing off the shared edges between road segments.
-      c.fillStyle = fillStyle;
-      c.beginPath();
-      for (let i = 0; i < n; i++) {
-        const s0 = samples[i];
-        const s1 = samples[(i + 1) % n];
-        const l0 = getLeft(i);
-        const r0 = getRight(i);
-        const l1 = getLeft((i + 1) % n);
-        const r1 = getRight((i + 1) % n);
-        c.moveTo(s0.x - s0.nx * l0, s0.y - s0.ny * l0);
-        c.lineTo(s0.x + s0.nx * r0, s0.y + s0.ny * r0);
-        c.lineTo(s1.x + s1.nx * r1, s1.y + s1.ny * r1);
-        c.lineTo(s1.x - s1.nx * l1, s1.y - s1.ny * l1);
-        c.closePath();
-      }
-      c.fill();
-    };
+    const gravel = this.art.gravel ? c.createPattern(this.art.gravel, 'repeat') : null;
+    gravel?.setTransform(new DOMMatrix().scale(0.45));
+    drawVerge(c, samples, gravel, snow);
 
-    if (isToy) {
-      c.save();
-      c.shadowColor = 'rgba(61, 29, 6, .5)';
-      c.shadowOffsetX = 6;
-      c.shadowOffsetY = 10;
-      c.shadowBlur = 10;
-      fillRibbon(i => samples[i].halfWidthL + samples[i].shoulderL + 14,
-                 i => samples[i].halfWidthR + samples[i].shoulderR + 14, '#192135');
-      c.restore();
-    }
-    // 1. Barrier rim
-    fillRibbon(
-      (i) => samples[i].halfWidthL + samples[i].shoulderL + 10,
-      (i) => samples[i].halfWidthR + samples[i].shoulderR + 10,
-      pal.barrier
-    );
-
-    // 2. Gravel / dirt shoulders
-    fillRibbon(
-      (i) => samples[i].halfWidthL + samples[i].shoulderL,
-      (i) => samples[i].halfWidthR + samples[i].shoulderR,
-      pal.shoulder
-    );
-
-    if (isToy) {
-      for (const sign of [-1, 1]) {
-        c.beginPath();
-        for (const sample of samples) {
-          const distance = sign < 0
-            ? sample.halfWidthL + sample.shoulderL : sample.halfWidthR + sample.shoulderR;
-          c.lineTo(sample.x + sign * sample.nx * (distance + 4), sample.y + sign * sample.ny * (distance + 4));
-        }
-        c.closePath();
-        c.save();
-        c.lineJoin = 'round';
-        c.lineWidth = 12;
-        c.strokeStyle = '#f8f0dc';
-        c.stroke();
-        c.setLineDash([40, 40]);
-        c.strokeStyle = '#fa3826';
-        c.stroke();
-        c.setLineDash([]);
-        c.translate(0, -4);
-        c.lineWidth = 2.5;
-        c.strokeStyle = '#ffffff88';
-        c.stroke();
-        c.restore();
-      }
-      fillRibbon(i => samples[i].halfWidthL + 3, i => samples[i].halfWidthR + 3, '#f2ecdc');
-    }
-
-    // 2b. Real Branching Dirt Shortcut Lanes cutting inside hairpins!
+    // Draw service roads over the wall but below the main road at a merge.
     for (const sc of track.shortcuts) {
       c.save();
       c.lineCap = 'round';
@@ -1088,22 +914,33 @@ export class GameRenderer {
       c.beginPath();
       c.moveTo(sc.points[0].x, sc.points[0].y);
       for (let i = 1; i < sc.points.length; i++) c.lineTo(sc.points[i].x, sc.points[i].y);
-      c.strokeStyle = isCyber ? '#ff2a85' : '#f59e0b';
+      c.strokeStyle = '#87562e';
       c.lineWidth = sc.halfWidth * 2 + 10;
       c.stroke();
-      c.strokeStyle = isCyber ? '#1d1b30' : '#785a3a';
+      c.strokeStyle = paving(c, snowCover(sc.material, snow, false));
       c.lineWidth = sc.halfWidth * 2;
       c.stroke();
-      c.strokeStyle = isCyber ? '#00f5d4' : '#ffd60a';
-      c.lineWidth = 4;
-      c.setLineDash([18, 18]);
-      c.stroke();
-      c.setLineDash([]);
-      const mid = sc.points[1] ?? sc.points[0];
-      c.fillStyle = isCyber ? '#00f5d4' : '#ffd60a';
-      c.font = '900 15px system-ui, sans-serif';
+      // Narrow twin wheel tracks lead to the gate on the old service road.
+      c.strokeStyle = '#49372a40';
+      c.lineWidth = 8;
+      for (const sign of [-1, 1]) {
+        c.beginPath();
+        for (let i = 1; i < sc.points.length; i++) {
+          const a = sc.points[i - 1], b = sc.points[i];
+          const angle = Math.atan2(b.y - a.y, b.x - a.x);
+          c.lineTo(b.x - sign * 12 * Math.sin(angle), b.y + sign * 12 * Math.cos(angle));
+        }
+        c.stroke();
+      }
+      const marker = sc.points[10];
+      c.font = '800 16px "Barlow Condensed", sans-serif';
       c.textAlign = 'center';
-      c.fillText(sc.label, mid.x, mid.y - 36);
+      const label = sc.label.toUpperCase();
+      const w = c.measureText(label).width + 20;
+      c.fillStyle = '#4c3025';
+      c.fillRect(marker.x - w / 2, marker.y - 13, w, 25);
+      c.fillStyle = '#ffe6ac';
+      c.fillText(label, marker.x, marker.y + 5);
       c.restore();
     }
 
@@ -1125,48 +962,6 @@ export class GameRenderer {
       c.restore();
     }
 
-    // 4. Main variable-width road surface using Nano Banana seamless road texture!
-    fillRibbon(
-      (i) => samples[i].halfWidthL,
-      (i) => samples[i].halfWidthR,
-      roadPattern ?? pal.roadFallback
-    );
-    if (pal.roadTint) {
-      fillRibbon(
-        (i) => samples[i].halfWidthL,
-        (i) => samples[i].halfWidthR,
-        pal.roadTint
-      );
-    }
-
-    // 4b. Style-specific crisp road edge strokes (Cyberpunk neon magenta/cyan glow or 1930s bold ink!)
-    if (pal.roadEdgeGlow || isCartoon) {
-      const strokeEdge = (side: -1 | 1, color: string, width: number) => {
-        c.beginPath();
-        for (let i = 0; i < n; i++) {
-          const s = samples[i];
-          const w = side > 0 ? s.halfWidthR : s.halfWidthL;
-          const px = s.x + s.nx * side * w;
-          const py = s.y + s.ny * side * w;
-          if (i === 0) c.moveTo(px, py);
-          else c.lineTo(px, py);
-        }
-        c.closePath();
-        c.strokeStyle = color;
-        c.lineWidth = width;
-        c.stroke();
-      };
-      if (pal.roadEdgeGlow) {
-        strokeEdge(-1, 'rgba(255, 42, 133, 0.35)', 10);
-        strokeEdge(1, 'rgba(0, 245, 212, 0.35)', 10);
-        strokeEdge(-1, pal.roadEdgeGlow, 3.2);
-        strokeEdge(1, '#00f5d4', 3.2);
-      } else if (isCartoon) {
-        strokeEdge(-1, pal.outline, 4.5);
-        strokeEdge(1, pal.outline, 4.5);
-      }
-    }
-
     // 5. Curvature-triggered apex kerbs & outer corner chevron boards!
     for (let i = 0; i < n; i++) {
       const s0 = samples[i];
@@ -1174,7 +969,7 @@ export class GameRenderer {
       const absK = Math.abs(s0.curvature);
       if (absK > 0.0024) {
         const innerRight = s0.curvature > 0;
-        const kerbColor = i % 2 === 0 ? pal.kerbA : pal.kerbB;
+        const kerbColor = i % 2 === 0 ? track.theme.kerbA : track.theme.kerbB;
         c.strokeStyle = kerbColor;
         c.lineWidth = 10;
         c.beginPath();
@@ -1205,15 +1000,20 @@ export class GameRenderer {
           c.restore();
         }
       }
+    }
 
-      // High-contrast Banked Karussell Concrete Inner Bowl!
-      if (s0.bankSide !== 0) {
+    drawAsphalt(c, track, roadPattern, snow);
+    for (let i = 0; i < n; i++) {
+      const s0 = samples[i];
+      const s1 = samples[(i + 1) % n];
+      // Banked concrete on the inside of the Karussell.
+      if (s0.bankSide !== 0 && !snow) {
         const sign = s0.bankSide;
         const outerEdge = sign > 0 ? s0.halfWidthR : s0.halfWidthL;
         const innerEdge = outerEdge - s0.bankWidth;
         const outerEdge1 = sign > 0 ? s1.halfWidthR : s1.halfWidthL;
         const innerEdge1 = outerEdge1 - s1.bankWidth;
-        c.fillStyle = i % 2 === 0 ? '#64748b' : '#475569';
+        c.fillStyle = i % 2 === 0 ? '#928e80' : '#878479';
         c.beginPath();
         c.moveTo(s0.x + s0.nx * sign * innerEdge, s0.y + s0.ny * sign * innerEdge);
         c.lineTo(s0.x + s0.nx * sign * outerEdge, s0.y + s0.ny * sign * outerEdge);
@@ -1221,7 +1021,7 @@ export class GameRenderer {
         c.lineTo(s1.x + s1.nx * sign * innerEdge1, s1.y + s1.ny * sign * innerEdge1);
         c.closePath();
         c.fill();
-        c.strokeStyle = '#00f5d4';
+        c.strokeStyle = '#ede1bd';
         c.lineWidth = 3;
         c.beginPath();
         c.moveTo(s0.x + s0.nx * sign * innerEdge, s0.y + s0.ny * sign * innerEdge);
@@ -1230,42 +1030,21 @@ export class GameRenderer {
       }
     }
 
-    // 6. Authentic rubber Optimal Racing Line groove (computed by Gauss-Seidel solver!)
+    // Paint lane markings only on paved stretches.
     c.beginPath();
-    c.moveTo(samples[0].racingX, samples[0].racingY);
-    for (let i = 1; i < n; i++) c.lineTo(samples[i].racingX, samples[i].racingY);
-    c.closePath();
-    c.strokeStyle = isCyber ? 'rgba(0, 245, 212, 0.14)' : isToy ? 'rgba(10, 18, 40, 0.12)' : 'rgba(0, 0, 0, 0.22)';
-    c.lineWidth = 42;
-    c.lineJoin = 'round';
-    c.stroke();
-
-    // 7. Center dashed line
-    c.beginPath();
-    c.moveTo(samples[0].x, samples[0].y);
-    for (let i = 1; i < n; i++) c.lineTo(samples[i].x, samples[i].y);
-    c.closePath();
-    c.strokeStyle = pal.asphaltLine;
-    c.lineWidth = 3.5;
-    c.setLineDash([22, 30]);
+    for (const s of samples) {
+      if (s.material === 'asphalt' || s.material === 'concrete') c.lineTo(s.x, s.y);
+      else c.moveTo(s.x, s.y);
+    }
+    c.lineTo(samples[0].x, samples[0].y);
+    c.strokeStyle = snow ? '#6384a055' : rally.asphaltLine;
+    c.lineWidth = 3.2;
+    c.setLineDash([20, 37]);
     c.stroke();
     c.setLineDash([]);
 
-    // 8. 3-2-1 Asphalt Braking Chevrons before heavy braking zones!
-    for (const s of samples) {
-      if (s.brakeMarker === 0) continue;
-      c.save();
-      c.translate(s.x, s.y);
-      c.rotate(Math.atan2(s.ty, s.tx));
-      c.strokeStyle = s.brakeMarker === 1 ? 'rgba(255, 59, 48, 0.65)' : 'rgba(255, 214, 10, 0.5)';
-      c.lineWidth = 5;
-      c.beginPath();
-      c.moveTo(0, -s.halfWidthL * 0.65);
-      c.lineTo(14, 0);
-      c.lineTo(0, s.halfWidthR * 0.65);
-      c.stroke();
-      c.restore();
-    }
+    drawCrossings(c, track, this.art.water);
+    if (!live && !snow) drawRoadsidePines(c, track, this.art);
 
     // 9. Start / Finish checkered strip at Checkpoint 0
     const start = track.checkpoints[0];
@@ -1274,20 +1053,18 @@ export class GameRenderer {
     c.translate(start.x, start.y);
     c.rotate(Math.atan2(start.ty, start.tx));
     const totalW = s0.halfWidthL + s0.halfWidthR;
-    if (isToy) {
-      c.lineWidth = 2.5;
-      c.strokeStyle = '#fffbe988';
-      for (const side of [-1, 1]) {
-        for (let slot = 0; slot < 3; slot++) {
-          const x = -38 - 55 * slot;
-          const y = side * 35;
-          c.beginPath();
-          c.moveTo(x - 12, y - 18);
-          c.lineTo(x, y - 18);
-          c.lineTo(x, y + 18);
-          c.lineTo(x - 12, y + 18);
-          c.stroke();
-        }
+    c.lineWidth = 2.5;
+    c.strokeStyle = '#fffbe988';
+    for (const side of [-1, 1]) {
+      for (let slot = 0; slot < 3; slot++) {
+        const x = -38 - 55 * slot;
+        const y = side * 35;
+        c.beginPath();
+        c.moveTo(x - 12, y - 18);
+        c.lineTo(x, y - 18);
+        c.lineTo(x, y + 18);
+        c.lineTo(x - 12, y + 18);
+        c.stroke();
       }
     }
     const rows = 2;
@@ -1296,13 +1073,13 @@ export class GameRenderer {
     const cellH = totalW / cols;
     for (let r = 0; r < rows; r++) {
       for (let col = 0; col < cols; col++) {
-        c.fillStyle = (r + col) % 2 === 0 ? '#f8fafc' : '#111827';
+        c.fillStyle = (r + col) % 2 === 0 ? '#f5e9ccda' : '#201f1ce6';
         c.fillRect(-cellW + r * cellW, -s0.halfWidthL + col * cellH, cellW, cellH);
       }
     }
     c.restore();
 
-    this.trackCache = { id: track.id, canvas: off };
+    this.trackCache = { id: track.id, live, snow, canvas: off };
     return off;
   }
 
@@ -1344,6 +1121,7 @@ export class GameRenderer {
     track: TrackDefinition,
     time: number,
     nowSec: number,
+    view: { top: number; bottom: number },
     trigger?: HazardSwitchState
   ): void {
     const tc = track.trainCrossing;
@@ -1354,18 +1132,30 @@ export class GameRenderer {
     ctx.translate(tc.x, tc.y);
     ctx.rotate(tc.railAngle);
 
-    // Gravel rail bed & wooden ties
-    const span = 1200;
-    ctx.fillStyle = '#2d2621';
-    ctx.fillRect(-span * 0.5, -26, span, 52);
-    ctx.fillStyle = '#4e3c2f';
-    for (let x = -span * 0.5; x < span * 0.5; x += 22) {
-      ctx.fillRect(x, -22, 8, 44);
+    // Continue both ends through the camera overscan. The stone arch on
+    // the far side carries road traffic above the permanent way.
+    const start = Math.floor((Math.min(tc.startY, view.top) - tc.y - 32) / 14) * 14;
+    const end = Math.max(tc.endY, view.bottom) - tc.y + 32;
+    ctx.save();
+    this.clipRailUnderBridge(ctx, tc);
+    const span = end - start;
+    ctx.fillStyle = '#30291ec9';
+    ctx.fillRect(start, -29, span, 58);
+    ctx.fillStyle = '#544350';
+    ctx.fillRect(start, -25, span, 50);
+    ctx.fillStyle = '#98644b';
+    ctx.beginPath();
+    for (let x = start; x < end; x += 14) ctx.rect(x, -23, 7, 46);
+    ctx.fill();
+    for (const y of [-13, 13]) {
+      ctx.fillStyle = '#231f19a8';
+      ctx.fillRect(start, y - 2, span, 7);
+      ctx.fillStyle = '#b6b4a8';
+      ctx.fillRect(start, y - 2, span, 4);
+      ctx.fillStyle = '#fff3d1';
+      ctx.fillRect(start, y - 2, span, 1);
     }
-    // Twin steel rails
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(-span * 0.5, -14, span, 4);
-    ctx.fillRect(-span * 0.5, 10, span, 4);
+    ctx.restore();
 
     // Warning beacons & striped crossing gates on both sides of the road
     const flashing = ev.phase !== 'clear';
@@ -1373,18 +1163,29 @@ export class GameRenderer {
     for (const side of [-1, 1]) {
       const gx = -tc.roadHalfWidth - 18;
       const gy = side * 38;
-      // Flashing red crossing light
-      ctx.fillStyle = flashing && (side > 0 ? blinkA : !blinkA) ? '#ff3b30' : '#450a0a';
-      ctx.beginPath();
-      ctx.arc(gx, gy, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      const lit = flashing && (side > 0 ? blinkA : !blinkA);
+      if (ev.gateClosedRatio <= 0.05) {
+        ctx.fillStyle = '#f9eace';
+        ctx.fillRect(gx - 35, gy - 3, 35, 6);
+        ctx.fillStyle = '#c13326';
+        for (let i = 1; i <= 3; i++) ctx.fillRect(gx - 11 * i, gy - 3, 5, 6);
+      }
+      for (const x of [gx, -gx]) {
+        ctx.save();
+        ctx.translate(x, gy);
+        ctx.scale(2.7, 1);
+        const reflection = ctx.createRadialGradient(0, 0, 0, 0, 0, 46);
+        reflection.addColorStop(0, lit ? '#ff3227be' : '#ff9c25c2');
+        reflection.addColorStop(1, '#f1682200');
+        ctx.fillStyle = reflection;
+        ctx.fillRect(-46, -46, 92, 92);
+        ctx.restore();
+        signalLight(ctx, x, gy, lit);
+      }
 
       // Animated red/white barrier gate arm
       if (ev.gateClosedRatio > 0.05) {
-        const armLen = (tc.roadHalfWidth * 1.45) * ev.gateClosedRatio;
+        const armLen = tc.roadHalfWidth * 1.45 * ev.gateClosedRatio;
         ctx.strokeStyle = '#ff3b30';
         ctx.lineWidth = 7;
         ctx.beginPath();
@@ -1400,6 +1201,15 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private clipRailUnderBridge(ctx: CanvasRenderingContext2D, tc: NonNullable<TrackDefinition['trainCrossing']>) {
+    const middle = tc.overpass.y - tc.y;
+    const half = tc.overpass.width / 2 + 9;
+    ctx.beginPath();
+    ctx.rect(-10000, -100, 10000 + middle - half, 200);
+    ctx.rect(middle + half, -100, 10000, 200);
+    ctx.clip();
+  }
+
   private drawTrainBody(
     ctx: CanvasRenderingContext2D,
     track: TrackDefinition,
@@ -1409,12 +1219,13 @@ export class GameRenderer {
     const tc = track.trainCrossing;
     if (!tc) return;
     const ev = evaluateTrainCrossing(tc, time, trigger);
-    if (!ev.active) return;
+    if (!ev.visible) return;
 
     ctx.save();
     ctx.translate(tc.x, tc.y);
     ctx.rotate(tc.railAngle);
 
+    this.clipRailUnderBridge(ctx, tc);
     const headX = ev.trainCenterOffset + tc.trainLength * 0.5;
     const tailX = ev.trainCenterOffset - tc.trainLength * 0.5;
     const flatStartX = headX - tc.flatcarStartFrac * tc.trainLength;
@@ -1426,11 +1237,30 @@ export class GameRenderer {
 
     // Front Locomotive + Lead Boxcars (headX down to flatStartX)
     const frontLen = headX - flatStartX;
-    ctx.fillStyle = '#dc2626';
-    ctx.strokeStyle = '#111827';
+    ctx.fillStyle = '#ae3226';
+    ctx.strokeStyle = '#312925';
     ctx.lineWidth = 3;
     ctx.fillRect(flatStartX, -tc.trainWidth * 0.5, frontLen, tc.trainWidth);
     ctx.strokeRect(flatStartX, -tc.trainWidth * 0.5, frontLen, tc.trainWidth);
+    const roof = ctx.createLinearGradient(0, -22, 0, 22);
+    roof.addColorStop(0, '#76565e');
+    roof.addColorStop(0.2, '#e1c5ac');
+    roof.addColorStop(0.45, '#c6bac2');
+    roof.addColorStop(1, '#696675');
+    ctx.fillStyle = roof;
+    ctx.beginPath();
+    ctx.roundRect(headX - 108, -21, 98, 42, 8);
+    ctx.fill();
+    for (const y of [-18, 18]) signalLight(ctx, headX, y, false);
+    ctx.fillStyle = '#352f2a';
+    ctx.fillRect(headX - 26, -19, 9, 38);
+    for (let x = headX - 46; x > headX - 99; x -= 22) {
+      ctx.beginPath();
+      ctx.arc(x, 0, 9, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#27171077';
+    for (let x = flatStartX + 7; x < headX - 120; x += 11) ctx.fillRect(x, -22, 3, 44);
     // Locomotive headlight glow
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(headX - 8, -12, 8, 24);
@@ -1481,41 +1311,50 @@ export class GameRenderer {
     ctx.translate(db.x, db.y);
     ctx.rotate(db.angle);
 
-    // Deep canyon water chasm running across the road
-    ctx.fillStyle = '#0c4a6e';
-    ctx.fillRect(-db.gapLength * 0.5, -db.waterSpanWidth * 0.5, db.gapLength, db.waterSpanWidth);
-    // Animated water shimmer ripples
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 3;
-    const shift = (nowSec * 36) % 40;
-    for (let y = -db.waterSpanWidth * 0.45; y < db.waterSpanWidth * 0.45; y += 36) {
-      ctx.beginPath();
-      ctx.moveTo(-db.gapLength * 0.38, y + shift * 0.4);
-      ctx.lineTo(db.gapLength * 0.38, y + shift * 0.4 - 10);
-      ctx.stroke();
+    // Fill just the cut in the pavement, with the same world-aligned water
+    // pattern as the river underneath. Leave the banks outside the cut intact.
+    const halfGap = db.gapLength / 2;
+    const mainTop = -db.mainWidth / 2;
+    const mainH = db.mainWidth;
+    const water = this.art.water && ctx.createPattern(this.art.water, 'repeat');
+    water?.setTransform(new DOMMatrix().rotate(-db.angle * 180 / Math.PI).translate(-db.x, -db.y));
+    ctx.fillStyle = water || '#186198';
+    ctx.fillRect(-halfGap, mainTop, db.gapLength, mainH);
+
+    // The lighter side of each rib faces the sun as the bridge lifts.
+    const span = halfGap * (1 - ev.openRatio * 0.78);
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * halfGap, mainTop);
+      ctx.scale(-side, 1);
+      const deck = ctx.createLinearGradient(0, 0, span, 0);
+      deck.addColorStop(0, '#413542');
+      deck.addColorStop(0.06, '#a9826b');
+      deck.addColorStop(0.5, ev.deckRampActive ? '#f19737' : '#887066');
+      deck.addColorStop(0.96, '#746363');
+      deck.addColorStop(1, '#322937');
+      ctx.fillStyle = deck;
+      ctx.fillRect(0, 0, span, mainH);
+      for (let i = 0; i < 11; i++) {
+        const x = i * span / 11;
+        ctx.fillStyle = '#3429447d';
+        ctx.fillRect(x, 0, 1.8, mainH);
+        ctx.fillStyle = '#ffdca155';
+        ctx.fillRect(x + 2, 0, 1, mainH);
+      }
+      for (const y of [0, mainH - 7]) {
+        ctx.fillStyle = '#312b36';
+        ctx.fillRect(0, y, span, 7);
+        ctx.fillStyle = '#ffba47';
+        for (let x = 0; x < span - 7; x += 15) ctx.fillRect(x, y, 7, 7);
+        signalLight(ctx, -4, y + 4, ev.warningFlash);
+      }
+      ctx.fillStyle = '#ffefbcbb';
+      ctx.fillRect(span * 0.33, -mainTop, span * 0.33, 3);
+      ctx.restore();
     }
 
-    // Two rising steel bridge leaves on the main lane
-    const leafSpan = (db.gapLength * 0.5) * (1 - ev.openRatio * 0.78);
-    const mainTop = -db.mainWidth * 0.5 - 24;
-    const mainH = db.mainWidth;
-
-    ctx.fillStyle = ev.deckRampActive ? '#f59e0b' : '#475569';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 3;
-    // Left (entry) leaf
-    ctx.fillRect(-db.gapLength * 0.5, mainTop, leafSpan, mainH);
-    ctx.strokeRect(-db.gapLength * 0.5, mainTop, leafSpan, mainH);
-    // Right (exit) leaf
-    ctx.fillRect(db.gapLength * 0.5 - leafSpan, mainTop, leafSpan, mainH);
-    ctx.strokeRect(db.gapLength * 0.5 - leafSpan, mainTop, leafSpan, mainH);
-
-    // Warning stripe & klaxon lamps at bridge entry
-    ctx.fillStyle = ev.warningFlash ? '#ff3b30' : '#fbbf24';
-    ctx.fillRect(-db.gapLength * 0.5 - 10, mainTop, 10, mainH);
-    ctx.fillRect(db.gapLength * 0.5, mainTop, 10, mainH);
-
-    // Side stunt bypass lane guide rails!
+    // The launch lane lines up with the old ferry slip.
     ctx.strokeStyle = '#ffd60a';
     ctx.lineWidth = 3;
     ctx.setLineDash([12, 10]);
@@ -1524,7 +1363,6 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // Draw the generous Side Bypass Jump Ramp!
     this.drawJumpRamps(ctx, [db.bypassRamp]);
   }
 
@@ -1560,7 +1398,10 @@ export class GameRenderer {
     } else if (z.kind === 'water' || z.kind === 'electrified_water') {
       ctx.fillStyle = z.kind === 'electrified_water' ? 'rgba(56, 189, 248, 0.58)' : 'rgba(14, 165, 233, 0.36)';
       ctx.beginPath();
-      ctx.arc(0, 0, z.radius, 0, Math.PI * 2);
+      if (z.length && z.width) {
+        ctx.rotate(z.angle ?? 0);
+        ctx.rect(-z.length / 2, -z.width / 2, z.length, z.width);
+      } else ctx.arc(0, 0, z.radius, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = z.kind === 'electrified_water' ? '#e0f2fe' : 'rgba(125, 211, 252, 0.65)';
       ctx.lineWidth = 2.5;
@@ -1862,15 +1703,15 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(pad.x, pad.y);
       ctx.rotate(pad.angle);
-      ctx.fillStyle = 'rgba(0, 212, 255, 0.16)';
-      ctx.strokeStyle = '#00d4ff';
+      ctx.fillStyle = '#33283966';
+      ctx.strokeStyle = '#ffe6b966';
       ctx.lineWidth = 2;
       ctx.fillRect(-pad.length / 2, -pad.width / 2, pad.length, pad.width);
       ctx.strokeRect(-pad.length / 2, -pad.width / 2, pad.length, pad.width);
 
       for (let i = -1; i <= 1; i++) {
         const cx = i * 28 + (phase - 0.5) * 28;
-        ctx.strokeStyle = i === 1 ? '#ffd60a' : '#00f5d4';
+        ctx.strokeStyle = ['#ed5428', '#ff9231', '#ffd279'][i + 1];
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(cx - 10, -pad.width * 0.32);
@@ -1888,12 +1729,18 @@ export class GameRenderer {
       ctx.translate(ramp.x, ramp.y);
       ctx.rotate(ramp.angle);
       const grad = ctx.createLinearGradient(-ramp.length / 2, 0, ramp.length / 2, 0);
-      grad.addColorStop(0, '#3b4252');
-      grad.addColorStop(0.75, '#7f8c9b');
-      grad.addColorStop(1, '#ffd60a');
+      grad.addColorStop(0, '#403d38');
+      grad.addColorStop(0.86, '#a99b86');
+      grad.addColorStop(0.87, '#342e28');
+      grad.addColorStop(0.9, '#ffc155');
+      grad.addColorStop(1, '#965337');
       ctx.fillStyle = grad;
       ctx.fillRect(-ramp.length / 2, -ramp.width / 2, ramp.length, ramp.width);
+      ctx.fillStyle = paving(ctx, ramp.material);
+      ctx.globalAlpha = 0.52;
+      ctx.fillRect(-ramp.length / 2, -ramp.width / 2, ramp.length, ramp.width);
 
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = '#111827';
       ctx.lineWidth = 2;
       ctx.strokeRect(-ramp.length / 2, -ramp.width / 2, ramp.length, ramp.width);
@@ -1919,25 +1766,26 @@ export class GameRenderer {
   ): void {
     const pulse = 0.65 + 0.35 * Math.sin(nowSec * 7);
     for (const cp of track.checkpoints) {
-      const isNext = cp.index === activeIndex;
-      if (!isNext && cp.index !== 0) continue;
+      if (cp.index !== activeIndex) continue;
 
       ctx.save();
       ctx.translate(cp.x, cp.y);
       ctx.rotate(Math.atan2(cp.ty, cp.tx));
-      if (isNext) {
-        ctx.strokeStyle = `rgba(0, 245, 212, ${0.45 + pulse * 0.45})`;
-        ctx.lineWidth = 8;
+      const w = cp.halfWidth;
+      if (cp.index !== 0) {
+        ctx.strokeStyle = `rgba(152, 242, 210, ${0.24 + pulse * 0.24})`;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([12, 8]);
         ctx.beginPath();
-        ctx.moveTo(0, -track.roadHalfWidth);
-        ctx.lineTo(0, track.roadHalfWidth);
+        ctx.moveTo(0, -w);
+        ctx.lineTo(0, w);
         ctx.stroke();
-
-        ctx.fillStyle = '#00f5d4';
-        ctx.beginPath();
-        ctx.arc(0, -track.roadHalfWidth - 6, 8, 0, Math.PI * 2);
-        ctx.arc(0, track.roadHalfWidth + 6, 8, 0, Math.PI * 2);
-        ctx.fill();
+      }
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = '#13251d';
+        ctx.fillRect(-6, side * w - 12, 12, 24);
+        ctx.fillStyle = '#a1f3cd';
+        ctx.fillRect(-4, side * w - 10, 8, 20);
       }
       ctx.restore();
     }
@@ -1959,20 +1807,21 @@ export class GameRenderer {
     const style = colors[p.kind];
 
     ctx.save();
-    const toy = this.styleId === 'toybox' && this.studio;
-    if (toy) {
+    const studio = this.studio;
+    if (studio) {
       ctx.fillStyle = '#0c0e1c80';
       ctx.beginPath();
-      ctx.ellipse(p.x + 2, p.y + 9, 18, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(p.x + 2, p.y + 6, 13, 8, 0, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.translate(p.x, p.y + bob - (toy ? 6 : 0));
+    ctx.translate(p.x, p.y + bob - (studio ? 3 : 0));
+    ctx.scale(0.76, 0.76);
     ctx.fillStyle = style.glow;
     ctx.beginPath();
     ctx.arc(0, 0, 22, 0, Math.PI * 2);
     ctx.fill();
 
-    if (!toy || !toy.drawPickup(ctx, style.bg)) {
+    if (!studio?.drawPickup(ctx, style.bg)) {
       ctx.rotate(nowSec * 1.1 + p.id);
       ctx.fillStyle = '#111827';
       ctx.strokeStyle = style.bg;
@@ -2128,6 +1977,17 @@ export class GameRenderer {
     }
   }
 
+  private drawFleetCar(ctx: CanvasRenderingContext2D, car: CarState) {
+    // The chariot uses its animated blades in the canvas fallback.
+    if (!this.fleet.naturalWidth || car.carClass === 'chariot') return false;
+    const column = CAR_PALETTE.findIndex(color => color === car.color);
+    if (column === -1) return false;
+    const cell = this.fleet.naturalWidth / CAR_PALETTE.length;
+    ctx.drawImage(this.fleet, column * cell, fleetRow[car.carClass] * cell, cell, cell,
+      -41.25, -41.25, 82.5, 82.5);
+    return true;
+  }
+
   private drawCar(
     ctx: CanvasRenderingContext2D,
     car: CarState,
@@ -2138,7 +1998,6 @@ export class GameRenderer {
     nowSec: number,
     hitFlashAlpha = 0
   ): void {
-    const pal = this.styleSpec.palette;
     if (!car.alive) {
       ctx.save();
       ctx.translate(car.x, car.y);
@@ -2155,24 +2014,24 @@ export class GameRenderer {
     }
 
     const jumpScale = 1 + car.z * 0.0085;
-    const [shx, shy] = pal.shadowOffset;
+    const [shx, shy] = rally.shadowOffset;
     const shadowX = shx + car.z * 0.65;
-    const lift = this.styleId === 'toybox' && this.studio?.hasModel(car.id) ? car.z * 0.5 : 0;
+    const lift = car.z * 0.5;
     const shadowY = shy + car.z * 0.65 - lift;
     const isHeavy = car.carClass === 'heavy';
     const isLight = car.carClass === 'light';
     const isBike = car.carClass === 'bike';
     const isChariot = car.carClass === 'chariot';
-    const carLen = isHeavy ? CAR_LENGTH + 5 : isBike ? 36 : isLight ? CAR_LENGTH - 2 : CAR_LENGTH;
+    const carLen = isHeavy ? CAR_LENGTH + 5 : isBike ? 36 : isLight ? 52 : CAR_LENGTH;
     const carWid = isHeavy ? CAR_WIDTH + 6 : isBike ? 13 : isLight ? CAR_WIDTH - 2 : CAR_WIDTH;
 
-    // Ground drop shadow (longer in Toybox Diorama!)
+    // Ground shadow stays below the car through jumps.
     ctx.save();
     ctx.translate(car.x + shadowX, car.y + shadowY);
     ctx.rotate(car.angle);
-    ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.18, pal.shadowAlpha - car.z * 0.004)})`;
+    ctx.fillStyle = `rgba(28, 21, 52, ${Math.max(0.18, rally.shadowAlpha - car.z * 0.004)})`;
     ctx.beginPath();
-    ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, 6);
+    ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, isLight ? 11 : 6);
     ctx.fill();
     ctx.restore();
 
@@ -2180,24 +2039,6 @@ export class GameRenderer {
     ctx.translate(car.x, car.y - lift);
     ctx.scale(jumpScale, jumpScale);
     ctx.rotate(car.angle);
-
-    // Cyberpunk Night Headlight Cones cutting through the rain!
-    if (pal.headlightCones) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const cone = ctx.createLinearGradient(carLen * 0.4, 0, carLen * 0.4 + 145, 0);
-      cone.addColorStop(0, 'rgba(254, 240, 138, 0.36)');
-      cone.addColorStop(1, 'rgba(254, 240, 138, 0)');
-      ctx.fillStyle = cone;
-      ctx.beginPath();
-      ctx.moveTo(carLen * 0.4, -carWid * 0.35);
-      ctx.lineTo(carLen * 0.4 + 145, -carWid * 2.2);
-      ctx.lineTo(carLen * 0.4 + 145, carWid * 2.2);
-      ctx.lineTo(carLen * 0.4, carWid * 0.35);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
 
     // Supersonic Demolition Mach Cone & Contrails!
     if (car.supersonic) {
@@ -2251,7 +2092,7 @@ export class GameRenderer {
     }
 
     // Ben-Hur Gladiator BIG Gleaming Spinning Wheel-Hub Scythes!
-    if (isChariot && !(this.styleId === 'toybox' && this.studio?.hasModel(car.id))) {
+    if (isChariot && !this.studio?.hasModel(car.id)) {
       for (const side of [-1, 1]) {
         ctx.save();
         ctx.translate(-2, side * (carWid * 0.5 + 11));
@@ -2273,12 +2114,9 @@ export class GameRenderer {
       }
     }
 
-    const modeled = this.styleId === 'toybox' && this.studio?.drawCar(ctx, car);
+    const modeled = this.studio?.drawCar(ctx, car) || this.drawFleetCar(ctx, car);
     if (modeled) {
       ctx.save();
-      ctx.rotate(-car.angle);
-      ctx.translate(0, -8);
-      ctx.rotate(car.angle);
       this.drawLivery(ctx, car, carLen * 0.76, carWid * 0.73, false);
       this.drawRoofMod(ctx, car, carLen, carWid, false, nowSec);
       ctx.restore();
@@ -2330,8 +2168,8 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.roundRect(-carLen / 2, -carWid / 2, carLen, carWid, isHeavy ? 4 : 7);
       ctx.fill();
-      ctx.strokeStyle = isLocal ? '#ffffff' : pal.outline;
-      ctx.lineWidth = isLocal ? Math.max(2.4, pal.outlineWidth) : pal.outlineWidth;
+      ctx.strokeStyle = isLocal ? '#ffffff' : rally.outline;
+      ctx.lineWidth = isLocal ? Math.max(2.4, rally.outlineWidth) : rally.outlineWidth;
       ctx.stroke();
 
       this.drawLivery(ctx, car, carLen, carWid, true);
@@ -2358,11 +2196,6 @@ export class GameRenderer {
 
       this.drawRoofMod(ctx, car, carLen, carWid, isLight, nowSec);
 
-      // Twin hood machine guns
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(carLen / 2 - 4, -7.5, 9, 2.5);
-      ctx.fillRect(carLen / 2 - 4, 5, 9, 2.5);
-
       // Headlights
       ctx.fillStyle = '#fef08a';
       ctx.fillRect(carLen / 2 - 2, -carWid / 2 + 2, 3, 4);
@@ -2378,13 +2211,6 @@ export class GameRenderer {
         ctx.moveTo(4, -5);
         ctx.lineTo(-4, 5);
         ctx.stroke();
-      }
-      // Glossy die-cast specular sheen (Toybox Diorama & wet Cyberpunk!)
-      if (pal.glossySheen) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.26)';
-        ctx.beginPath();
-        ctx.roundRect(-carLen / 2 + 4, -carWid / 2 + 2.5, carLen - 9, carWid * 0.28, 3);
-        ctx.fill();
       }
     }
 
@@ -2443,9 +2269,9 @@ export class GameRenderer {
     }
 
     // Spawn protection bubble
-    if (car.shieldTimer > 0) {
-      ctx.strokeStyle = `rgba(0, 245, 212, ${0.5 + 0.4 * Math.sin(nowSec * 16)})`;
-      ctx.lineWidth = 3;
+    if (car.shieldTimer > 0 && state.phase === 'racing') {
+      ctx.strokeStyle = `rgba(177, 243, 214, ${0.35 + 0.14 * Math.sin(nowSec * 10)})`;
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(0, 0, carLen * 0.68, 0, Math.PI * 2);
       ctx.stroke();
@@ -2462,10 +2288,7 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(car.x, car.y, 26 + norm * 32, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.font = '900 11px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#ffd60a';
-      ctx.fillText('BOOST -> FLARE!', car.x, car.y + 42);
+
       ctx.restore();
     }
 
@@ -2499,9 +2322,9 @@ export class GameRenderer {
     }
 
     // Mode badges: Hot-Fuse Bomb, Vault Crown, Most-Wanted Bounty, Nemesis, Sumo Knockback %!
-    const topY = car.y - lift - (modeled ? 35 : 32) - car.z * 0.35;
-    if (isLocal && modeled) {
-      ctx.fillStyle = '#ffd921';
+    const topY = car.y - lift - 32 - 10 * Math.abs(Math.sin(car.angle)) - car.z * 0.35;
+    if (isLocal) {
+      ctx.fillStyle = '#ffc344';
       ctx.strokeStyle = '#171821';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -2567,25 +2390,24 @@ export class GameRenderer {
       ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
       ctx.fillText(car.name, car.x, topY - 9);
     } else {
-      const barW = 36;
       const hpRatio = Math.max(0, car.hp / car.maxHp);
-      ctx.fillStyle = 'rgba(10, 14, 20, 0.72)';
-      ctx.fillRect(car.x - barW / 2, topY, barW, 5);
-      ctx.fillStyle = hpRatio > 0.5 ? '#32d74b' : hpRatio > 0.25 ? '#ffd60a' : '#ff3b30';
-      ctx.fillRect(car.x - barW / 2 + 1, topY + 1, (barW - 2) * hpRatio, 3);
-
-      ctx.font = '700 10px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = isLocal ? '#ffffff' : 'rgba(241, 245, 249, 0.85)';
-      if (modeled) {
-        ctx.font = '800 12px "Barlow Condensed", sans-serif';
-        ctx.lineWidth = 3;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = '#171821';
-        ctx.strokeText(isLocal ? 'YOU' : car.name, car.x, topY - 3);
-        if (isLocal) ctx.fillStyle = '#ffd921';
+      if (!isLocal && hpRatio < 0.5) {
+        const barW = 34;
+        ctx.fillStyle = '#1c1a16c9';
+        ctx.fillRect(car.x - barW / 2, topY, barW, 4);
+        ctx.fillStyle = hpRatio > 0.25 ? '#ffbf56' : '#fa603e';
+        ctx.fillRect(car.x - barW / 2 + 1, topY + 1, (barW - 2) * hpRatio, 2);
       }
-      ctx.fillText(isLocal && modeled ? 'YOU' : car.name, car.x, topY - 3);
+      if (isLocal || (car.isBot && state.phase === 'racing')) return;
+      ctx.font = '800 10px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#1e1d19';
+      ctx.fillStyle = '#fff2d7';
+      const label = car.name;
+      ctx.strokeText(label, car.x, topY - 3);
+      ctx.fillText(label, car.x, topY - 3);
     }
   }
 
@@ -2608,22 +2430,35 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawSpeedLines(ctx: CanvasRenderingContext2D, nowSec: number, color: string): void {
+  private drawSpeedLines(ctx: CanvasRenderingContext2D, nowSec: number, car: CarState): void {
+    const boost = car.boosting || car.slingshotTimer > 0 || car.supersonic;
+    const strength = boost ? 1 : Math.min(0.48, (car.speed - 265) / 360);
+    if (strength <= 0) return;
+
+    // Flecks of sun and shadow sweep past the edges parallel to the road.
+    // Leave a clear window in the middle for the cars and upcoming hazards.
+    const angle = Math.atan2(car.vy, car.vx);
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const scale = Math.min(this.width, this.height) / 740;
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.24;
-    ctx.lineWidth = 2;
-    const cx = this.width * 0.5;
-    const cy = this.height * 0.5;
-    const outer = Math.hypot(cx, cy);
-    const inner = outer * 0.62;
-    ctx.beginPath();
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2 + Math.sin(nowSec * 14 + i) * 0.05;
-      ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
-      ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
+    for (let i = 0; i < 58; i++) {
+      const t = (nowSec * (1.6 + i % 5 * 0.18) + i * 0.618) % 1;
+      const distance = (0.5 - t) * 285 * scale;
+      const x = (i * 0.3257 % 1) * this.width + dx * distance;
+      const y = (i * 0.5479 % 1) * this.height + dy * distance;
+      const edge = Math.max(Math.abs(x / this.width - 0.5), Math.abs(y / this.height - 0.5));
+      if (edge < 0.33 || edge > 0.62) continue;
+      const len = (48 + i % 8 * 13) * scale * (0.6 + strength * 0.4);
+      const w = (2 + i % 4) * scale;
+      ctx.globalAlpha = Math.min(0.26, (edge - 0.33) * 1.55) * strength * Math.sin(Math.PI * t);
+      ctx.fillStyle = i % 3 === 0 ? '#242049' : i % 3 === 1 ? '#ffbb58' : '#fff4cb';
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - dx * len * 0.26 - dy * w, y - dy * len * 0.26 + dx * w);
+      ctx.lineTo(x - dx * len, y - dy * len);
+      ctx.lineTo(x - dx * len * 0.29 + dy * w, y - dy * len * 0.29 - dx * w);
+      ctx.fill();
     }
-    ctx.stroke();
     ctx.restore();
   }
 
@@ -2634,18 +2469,19 @@ export class GameRenderer {
     ctx.strokeStyle = 'rgba(186, 230, 253, 0.36)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    const count = 34;
+    const count = Math.max(32, Math.min(110, Math.floor(this.width * this.height / 12000)));
     for (let i = 0; i < count; i++) {
       const rx = ((i * 197.3 + nowSec * 210) % (this.width + 60)) - 30;
       const ry = ((i * 113.7 + nowSec * 680) % (this.height + 60)) - 30;
       ctx.moveTo(rx, ry);
-      ctx.lineTo(rx - 9, ry + 26);
+      const length = 13 + i % 16;
+      ctx.lineTo(rx + length * 0.31, ry + length);
     }
     ctx.stroke();
     ctx.restore();
   }
 
-  private updateCarTrails(state: GameState, _dt: number): void {
+  private updateCarTrails(state: GameState, dt: number): void {
     for (const car of state.cars) {
       if (!car.alive || car.z > 2) {
         this.prevWheelPos.delete(car.id);
@@ -2665,8 +2501,7 @@ export class GameRenderer {
       const prev = this.prevWheelPos.get(car.id);
       if (car.drifting && prev && Math.hypot(lx - prev.lx, ly - prev.ly) < 40) {
         if (this.scorchCtx) {
-          this.scorchCtx.strokeStyle =
-            this.styleId === 'cyberpunk' ? 'rgba(0, 245, 212, 0.22)' : 'rgba(12, 14, 18, 0.34)';
+          this.scorchCtx.strokeStyle = 'rgba(12, 14, 18, 0.34)';
           this.scorchCtx.lineWidth = 3.2;
           this.scorchCtx.beginPath();
           this.scorchCtx.moveTo(prev.lx, prev.ly);
@@ -2685,6 +2520,18 @@ export class GameRenderer {
         }
       }
       this.prevWheelPos.set(car.id, { lx, ly, rx: wx, ry: wy });
+
+      const ford = TRACKS[state.config.trackId].waterFords[0];
+      if (ford && Math.abs(car.x - ford.x) < ford.length / 2 && Math.abs(car.y - ford.y) < ford.width / 2 && car.speed > 75) {
+        for (const sign of [-1, 1]) {
+          this.addParticle(car.x + sign * rx * 10, car.y + sign * ry * 10,
+            sign * rx * 65 - fx * 38, sign * ry * 65 - fy * 38, 6, '#d9fffbad', 0.33);
+        }
+      } else if (state.weather !== 'rain' && (car.offRoad || car.drifting) && car.speed > 90 && Math.random() < 20 * dt) {
+        const dust = state.weather === 'snow' || state.config.trackId === 'spruce_pass' ? '#f4fbffba' : car.offRoad ? '#d8b17f88' : '#efdfc95c';
+        this.addParticle(lx, ly, -fx * 30, -fy * 30, 8 + Math.random() * 6, dust, 0.36);
+        this.addParticle(wx, wy, -fx * 30, -fy * 30, 8 + Math.random() * 6, dust, 0.36);
+      }
 
       if (car.hp < car.maxHp * 0.45 && Math.random() < (car.hp < car.maxHp * 0.22 ? 0.5 : 0.22)) {
         this.addParticle(
@@ -2726,19 +2573,15 @@ export class GameRenderer {
   }
 
   private addPopup(x: number, y: number, text: string, color: string): void {
-    if (this.styleId === 'toybox') y -= 40;
+    y -= 40;
     this.popups.push({ x, y, text, color, life: 1.05, maxLife: 1.05 });
     if (this.popups.length > 24) this.popups.shift();
   }
 
   private updateAndDrawParticles(ctx: CanvasRenderingContext2D, dt: number, camZoom: number): void {
-    const pal = this.styleSpec.palette;
     const minRadius = 2.4 / Math.max(0.35, camZoom);
     const drag = Math.pow(0.94, dt * 60);
-    const useLighter = this.styleId === 'cyberpunk';
-
     ctx.save();
-    if (useLighter) ctx.globalCompositeOperation = 'lighter';
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
@@ -2750,32 +2593,12 @@ export class GameRenderer {
       const ratio = p.life / p.maxLife;
       if (p.ring) {
         const radius = p.size + (1 - ratio) * p.size * 3.2;
-        if (pal.cartoonBurstStars) {
-          // 1930s Cartoon spiky starburst!
-          ctx.strokeStyle = pal.outline;
-          ctx.fillStyle = p.color;
-          ctx.globalAlpha = ratio * 0.85;
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          const spikes = 10;
-          for (let k = 0; k < spikes * 2; k++) {
-            const r = k % 2 === 0 ? radius : radius * 0.56;
-            const a = (k * Math.PI) / spikes;
-            const px = p.x + Math.cos(a) * r;
-            const py = p.y + Math.sin(a) * r;
-            if (k === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          }
-          ctx.closePath();
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = p.color;
-          ctx.globalAlpha = ratio * 0.85;
-          ctx.lineWidth = Math.max(2, 4.5 * ratio);
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+        ctx.strokeStyle = p.color;
+        ctx.globalAlpha = ratio * 0.85;
+        ctx.lineWidth = Math.max(2, 4.5 * ratio);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.globalAlpha = 1;
       } else {
         p.x += p.vx * dt;
@@ -2788,11 +2611,6 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fill();
-        if (pal.cartoonBurstStars && r > 4) {
-          ctx.strokeStyle = pal.outline;
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-        }
         ctx.globalAlpha = 1;
       }
     }
@@ -2804,11 +2622,10 @@ export class GameRenderer {
     dt: number,
     cam: CameraState
   ): void {
-    const fontSize = this.width < 520 ? 18 : 20;
+    const fontSize = Math.min(this.width, this.height) < 520 ? 15 : 18;
+    const labels: { x: number; y: number; halfWidth: number }[] = [];
     ctx.save();
-    ctx.font = this.styleId === 'toybox'
-      ? `italic 900 ${fontSize + 3}px "Barlow Condensed", sans-serif`
-      : `900 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.font = `italic 900 ${fontSize}px "Barlow Condensed", sans-serif`;
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -2821,6 +2638,10 @@ export class GameRenderer {
       }
       const sx = (pop.x - cam.x) * cam.zoom + this.width * 0.5 + cam.shakeX;
       const sy = (pop.y - cam.y) * cam.zoom + this.height * 0.5 + cam.shakeY;
+      const halfWidth = ctx.measureText(pop.text).width / 2 + 4;
+      if (labels.some(label => Math.abs(sx - label.x) < halfWidth + label.halfWidth &&
+        Math.abs(sy - label.y) < fontSize + 3)) continue;
+      labels.push({ x: sx, y: sy, halfWidth });
       ctx.globalAlpha = Math.min(1, pop.life * 1.6);
       ctx.strokeStyle = '#0b0f14';
       ctx.lineWidth = 4.5;
@@ -2836,37 +2657,32 @@ export class GameRenderer {
     slam: { text: string; color: string; life: number; maxLife: number }
   ): void {
     const elapsed = slam.maxLife - slam.life;
-    const popScale = elapsed < 0.14 ? 1.55 - (elapsed / 0.14) * 0.55 : 1.0;
+    const popScale = 1 + 0.12 * Math.max(0, 1 - elapsed / 0.14);
     const alpha = slam.life < 0.28 ? slam.life / 0.28 : 1;
-    const fontSize = this.width < 520 ? 28 : 40;
+    const fontSize = Math.min(this.width, this.height) < 520 ? 23 : 32;
 
     ctx.save();
-    ctx.translate(this.width * 0.5, this.height * 0.24);
+    const y = this.width <= 650 ? this.height * 0.29 : this.height * 0.19;
+    ctx.translate(this.width * 0.5, y);
     ctx.scale(popScale, popScale);
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-    ctx.font = `950 ${fontSize}px system-ui, -apple-system, sans-serif`;
+    ctx.font = `italic 900 ${fontSize}px "Barlow Condensed", sans-serif`;
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#090d14';
-    ctx.lineWidth = 8;
-    ctx.strokeText(slam.text, 0, 0);
+    ctx.lineWidth = 4;
+    ctx.strokeText(slam.text, 0, 0, this.width * 0.7);
     ctx.fillStyle = slam.color;
-    ctx.fillText(slam.text, 0, 0);
+    ctx.fillText(slam.text, 0, 0, this.width * 0.7);
     ctx.restore();
   }
 
-  private drawStylePostProcess(ctx: CanvasRenderingContext2D, nowSec: number): void {
-    const pal = this.styleSpec.palette;
+  private drawFilmOverlay(ctx: CanvasRenderingContext2D, nowSec: number): void {
 
-    if (pal.nightOverlayAlpha > 0) {
-      ctx.fillStyle = `rgba(6, 10, 24, ${pal.nightOverlayAlpha})`;
-      ctx.fillRect(0, 0, this.width, this.height);
-    }
-
-    if (pal.filmGrainAlpha > 0) {
+    if (rally.filmGrainAlpha > 0) {
       const grain = this.getGrainCanvas();
       ctx.save();
-      ctx.globalAlpha = pal.filmGrainAlpha;
+      ctx.globalAlpha = rally.filmGrainAlpha;
       const ox = Math.floor((nowSec * 37) % 64);
       const oy = Math.floor((nowSec * 53) % 64);
       const pat = ctx.createPattern(grain, 'repeat');
@@ -2888,7 +2704,7 @@ export class GameRenderer {
       Math.max(this.width, this.height) * 0.72
     );
     grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(1, pal.vignetteColor);
+    grad.addColorStop(1, rally.vignetteColor);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, this.width, this.height);
   }
@@ -2937,14 +2753,10 @@ export class GameRenderer {
       const pulse = 0.65 + 0.35 * Math.sin(nowSec * 9 + def.id);
 
       ctx.save();
-      // Dashed cable connecting switch to target hazard
-      if (st) {
+      // Trace an active switch to its hazard.
+      if (st && phase !== 'ready') {
         ctx.strokeStyle =
-          phase !== 'ready'
-            ? 'rgba(255, 59, 48, 0.7)'
-            : ready
-              ? 'rgba(255, 214, 10, 0.38)'
-              : 'rgba(148, 163, 184, 0.25)';
+          'rgba(255, 159, 79, 0.48)';
         ctx.lineWidth = 3;
         ctx.setLineDash([10, 10]);
         ctx.beginPath();
@@ -2955,6 +2767,7 @@ export class GameRenderer {
       }
 
       ctx.translate(def.x, def.y);
+      ctx.scale(0.78, 0.78);
       // Outer glowing trigger ring
       ctx.fillStyle =
         phase === 'active'
@@ -2993,8 +2806,8 @@ export class GameRenderer {
       ctx.arc(0, 0, def.radius * 0.42, 0, Math.PI * 2);
       ctx.fill();
 
-      // Readable world label
-      ctx.font = '900 11px system-ui, sans-serif';
+      // Keep the label small enough to fit between a pair of cars.
+      ctx.font = '800 12px "Barlow Condensed", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#0b0f14';
       ctx.fillText(ready ? def.label : phase !== 'ready' ? 'TRIGGERED!' : `${Math.ceil(cd)}s`, 1, -def.radius - 7);
@@ -3172,25 +2985,41 @@ export class GameRenderer {
     state: GameState,
     localPlayerId: string | null
   ): void {
-    const mapW = this.width < 520 ? 84 : 138;
+    const compact = this.width < 650 || this.height < 500;
+    const mapW = compact ? 88 : 116;
     const mapH = Math.round(mapW * (track.worldHeight / track.worldWidth));
     const padX = 12;
-    const padY = this.width < 520 ? 54 : 66;
+    const padY = compact ? 55 : Math.min(112, Math.max(82, this.width * 0.063));
     const x0 = this.width - mapW - padX;
     const y0 = padY;
 
     ctx.save();
-    ctx.fillStyle = 'rgba(13, 17, 23, 0.72)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.roundRect(x0, y0, mapW, mapH, 10);
-    ctx.fill();
-    ctx.stroke();
-
     const scaleX = (mapW - 14) / track.worldWidth;
     const scaleY = (mapH - 14) / track.worldHeight;
 
+    ctx.beginPath();
+    if (track.river) {
+      for (let y = 0; y <= track.worldHeight; y += 40) {
+        ctx.lineTo(x0 + 7 + riverCenter(track.river, y) * scaleX, y0 + 7 + y * scaleY);
+      }
+      ctx.strokeStyle = '#5abecc';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else if (track.trainCrossing) {
+      const x = x0 + 7 + track.trainCrossing.x * scaleX;
+      ctx.moveTo(x, y0 + 7);
+      ctx.lineTo(x, y0 + mapH - 7);
+      ctx.strokeStyle = '#c1ac95';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    for (const lane of track.shortcuts) {
+      ctx.beginPath();
+      for (const p of lane.points) ctx.lineTo(x0 + 7 + p.x * scaleX, y0 + 7 + p.y * scaleY);
+      ctx.strokeStyle = '#ffbb60';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
     if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
       ctx.beginPath();
       ctx.arc(
@@ -3200,9 +3029,7 @@ export class GameRenderer {
         0,
         Math.PI * 2
       );
-      ctx.strokeStyle = state.config.mode === 'sumo' ? '#ff3b30' : 'rgba(203, 213, 225, 0.5)';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
+
     } else {
       ctx.beginPath();
       for (let i = 0; i < track.samples.length; i += 2) {
@@ -3213,15 +3040,18 @@ export class GameRenderer {
         else ctx.lineTo(mx, my);
       }
       ctx.closePath();
-      ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
-      ctx.lineWidth = 4;
-      ctx.stroke();
     }
+    ctx.strokeStyle = '#101a16aa';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = state.config.mode === 'sumo' ? '#ff7654' : '#fff3d9bd';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
 
     const localCar = state.cars.find((c) => c.id === localPlayerId);
     if (localCar && state.config.mode === 'race') {
       const cp = track.checkpoints[localCar.nextCheckpoint];
-      ctx.fillStyle = '#00f5d4';
+      ctx.fillStyle = '#a1f3cd';
       ctx.beginPath();
       ctx.arc(x0 + 7 + cp.x * scaleX, y0 + 7 + cp.y * scaleY, 3.5, 0, Math.PI * 2);
       ctx.fill();
@@ -3239,9 +3069,12 @@ export class GameRenderer {
       const cx = x0 + 7 + car.x * scaleX;
       const cy = y0 + 7 + car.y * scaleY;
       const isMe = car.id === localPlayerId;
-      ctx.fillStyle = isMe ? '#ffffff' : car.color;
+      ctx.fillStyle = isMe ? '#fff3d9' : car.color;
       ctx.beginPath();
-      ctx.arc(cx, cy, isMe ? 4 : 2.8, 0, Math.PI * 2);
+      ctx.arc(cx, cy, isMe ? 4.5 : 2.8, 0, Math.PI * 2);
+      ctx.strokeStyle = '#151810';
+      ctx.lineWidth = 2;
+      ctx.stroke();
       ctx.fill();
     }
 

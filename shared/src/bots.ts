@@ -1,5 +1,6 @@
+import { snowCover, SURFACES } from './surfaces.js';
 import { CarState, GameState, MATCH_DURATION_SEC, PlayerInput } from './types.js';
-import { evaluateDrawbridge, evaluateTrainCrossing, sampleSplineAtDistance, TRACKS } from './tracks.js';
+import { evaluateDrawbridge, evaluateTrainCrossing, shortcutPoint, sampleSplineAtDistance, TRACKS } from './tracks.js';
 import { clamp, normalizeAngle } from './physics.js';
 
 export function computeBotInput(state: GameState, bot: CarState, dt: number): PlayerInput {
@@ -220,8 +221,11 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     // Use precomputed velocity profile to brake smoothly into heavy hairpins!
     const startRamp = clamp((raceElapsed - bot.launchDelay) / 1.2, 0.35, 1.0);
     desiredThrottle = (behind ? 1 : paceFactor) * startRamp;
-    if (targetSample.isBrakingZone && bot.speed > targetSample.targetSpeed + 25) {
-      desiredThrottle = 0.25;
+    const surface = SURFACES[snowCover(targetSample.material, state.weather === 'snow', false)];
+    const grip = surface.grip * (state.weather === 'rain' ? 0.82 : 1);
+    const safeSpeed = targetSample.targetSpeed * Math.sqrt(grip);
+    if (safeSpeed < 340 && bot.speed > safeSpeed + 20) {
+      desiredThrottle = -0.55;
     } else {
       const curveDot = targetSample.tx * farSample.tx + targetSample.ty * farSample.ty;
       if (curveDot < 0.55 && bot.speed > 250) desiredThrottle = 0.62;
@@ -231,6 +235,8 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
         boost = true;
       }
     }
+
+    if (grip < 0.7 && bot.speed > safeSpeed * 0.8) boost = false;
 
     // Line up with the far end of a boost pad so trailing cars stay on it through the exit.
     if (behind && bot.z <= 1) {
@@ -273,6 +279,26 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
           targetY = targetSample.y - targetSample.ny * 78;
         }
       }
+    }
+    // The plough can break a closed gate. Other trailing cars can follow
+    // once it opens. Stay on the service road until the merge is in sight.
+    for (const lane of track.shortcuts) {
+      const before = lane.entryDist - bot.splineDist;
+      const committed = bot.shortcutId === lane.id;
+      if (!committed) {
+        if (!behind || before > lookAhead || before < -520) continue;
+        const open = state.props.some(p => p.shortcutId === lane.id && !p.active);
+        if (!open && bot.carClass !== 'heavy') continue;
+      }
+      const along = committed ? -before * lane.length / (lane.exitDist - lane.entryDist) : -before;
+      const aim = along + Math.min(200, lookAhead);
+      const goal = aim >= lane.length
+        ? sampleSplineAtDistance(track, lane.exitDist + aim - lane.length)
+        : shortcutPoint(lane, aim);
+      targetX = goal.x;
+      targetY = goal.y;
+      boost = false;
+      desiredThrottle = state.weather === 'snow' && bot.speed > 265 ? 0 : paceFactor;
     }
   }
 

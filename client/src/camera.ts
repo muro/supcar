@@ -55,8 +55,7 @@ export function updateDynamicCamera(
   viewHeight: number,
   dt: number,
   punchZoom = 0,
-  tiltRad = 0,
-  toybox = false
+  tiltRad = 0
 ): void {
   const safeDt = clamp(dt, 0.001, 0.05);
   const track = TRACKS[state.config.trackId];
@@ -65,7 +64,7 @@ export function updateDynamicCamera(
   const minDim = Math.min(viewWidth, viewHeight);
   const diag = Math.hypot(viewWidth, viewHeight);
   // Diagonal-normalized scale keeps phones & desktop laptops showing fair world area!
-  const baseScale = clamp(diag / 1460, 0.52, 1.18);
+  const baseScale = clamp(diag / 1220, 0.57, 1.95);
 
   if (!focusCar) {
     const cx = track.isArena && track.arenaCenter ? track.arenaCenter.x : track.worldWidth * 0.5;
@@ -147,8 +146,8 @@ export function updateDynamicCamera(
   else if (!focusCar.alive) zoomFactor = 1.0;
 
   zoomFactor = clamp(zoomFactor, 0.64, 1.24);
-  // The closer grid view shows the miniatures, then opens up when the pack launches.
-  const scale = toybox ? (state.phase === 'countdown' ? 1.42 : 1.14) : 1;
+  // The closer grid view shows the cars, then opens up when the pack launches.
+  const scale = state.phase === 'countdown' ? 1.29 : 1.32;
   const targetZoom = baseScale * zoomFactor * scale * (1 + punchZoom);
 
   const zoomRate = targetZoom < cam.zoom ? 5.0 : 2.4;
@@ -174,8 +173,8 @@ export function updateDynamicCamera(
   const clampedCombatX = clamp(combatOffsetX, -95, 95);
   const clampedCombatY = clamp(combatOffsetY, -95, 95);
 
-  const maxX = viewWidth * 0.31 / targetZoom;
-  const maxY = viewHeight * 0.31 / targetZoom;
+  const maxX = viewWidth * 0.25 / targetZoom;
+  const maxY = viewHeight * 0.25 / targetZoom;
   const targetX = focusCar.x + clamp(lookX + clampedCombatX, -maxX, maxX);
   const targetY = focusCar.y + clamp(lookY + clampedCombatY, -maxY, maxY);
 

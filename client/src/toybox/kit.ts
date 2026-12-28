@@ -7,13 +7,13 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 
 const finishes = {
   // sRGB, roughness, metalness
-  paint:  ['#ff3925', 0.26, 0.22],
-  ink:    ['#151e32', 0.46, 0.23],
-  glass:  ['#103753', 0.13, 0.54],
-  tire:   ['#1b2030', 0.72, 0.08],
-  alloy:  ['#708199', 0.34, 0.66],
+  paint:  ['#e53a24', 0.22, 0.3],
+  ink:    ['#1f2425', 0.46, 0.23],
+  glass:  ['#425b65', 0.065, 0.78],
+  tire:   ['#212123', 0.76, 0.04],
+  alloy:  ['#8d8c85', 0.31, 0.66],
   chrome: ['#e3f0ff', 0.22, 0.72],
-  white:  ['#fffdf3', 0.34, 0.14],
+  white:  ['#fff5d9', 0.34, 0.14],
   lamp:   ['#ffefac', 0.22, 0.16],
   tail:   ['#ee1233', 0.25, 0.24],
   gold:   ['#ffb814', 0.28, 0.42],
@@ -99,10 +99,12 @@ export function kit() {
     assembly.add(part('tire', tire, [0, 0, 0], [Math.PI / 2, 0, 0]));
     assembly.add(cylinder(rim, r * 0.61, w * 1.93, [0, 0, 0], 'z', 32));
     assembly.add(cylinder('ink', r * 0.49, w * 1.98, [0, 0, 0], 'z', 32));
-    for (let i = 0; i < 6; i++) {
-      const a = Math.PI * i / 3;
-      assembly.add(box(rim, [r * 0.4, r * 0.14, w * 0.12],
+    for (let i = 0; i < 8; i++) {
+      const a = Math.PI * i / 4;
+      assembly.add(box(rim, [r * 0.4, r * 0.11, w * 0.12],
         [Math.cos(a) * r * 0.33, Math.sin(a) * r * 0.33, w], 0, [0, 0, a]));
+      assembly.add(cylinder('chrome', r * 0.035, w * 0.12,
+        [Math.cos(a) * r * 0.17, Math.sin(a) * r * 0.17, w * 1.11], 'z', 6));
     }
     assembly.add(cylinder(hub, r * 0.21, w * 0.22, [0, 0, w], 'z', 12));
     assembly.add(cylinder('ink', r * 0.11, w * 0.12, [0, 0, w * 1.1], 'z', 6));

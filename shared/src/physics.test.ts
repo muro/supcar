@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CAR_CLASSES,
+  SURFACES,
   CAR_MAX_HP,
   CAR_MAX_NITRO,
   computeBotInput,
@@ -419,13 +420,14 @@ describe('SUPCAR shared simulation', () => {
     expect(state.awards.length).toBeGreaterThan(0);
   });
 
-  it('builds valid splines, racing lines and deterministic hazard previews across all five tracks', () => {
+  it('builds valid splines, racing lines and deterministic hazard previews across all tracks', () => {
     for (const trackId of [
       'amiga_circuit',
       'drawbridge_gorge',
       'crossroads_brawl',
       'thunderdome_arena',
       'slag_foundry',
+      'spruce_pass',
     ] as const) {
       const track = TRACKS[trackId];
       expect(track.samples.length).toBeGreaterThan(40);
@@ -691,11 +693,12 @@ describe('SUPCAR shared simulation', () => {
     expect(crown.state.crown!.carrierId).toBe('p1');
   });
 
-  it('stress-tests 60Hz bot matches across all six modes and five tracks', () => {
+  it('stress-tests 60Hz bot matches across all six modes and six tracks', () => {
     const scenarios: { trackId: TrackId; mode: GameModeId }[] = [
       { trackId: 'amiga_circuit', mode: 'race' },
       { trackId: 'drawbridge_gorge', mode: 'race' },
       { trackId: 'slag_foundry', mode: 'race' },
+      { trackId: 'spruce_pass', mode: 'race' },
       { trackId: 'amiga_circuit', mode: 'leash' },
       { trackId: 'crossroads_brawl', mode: 'boss_raid' },
       { trackId: 'thunderdome_arena', mode: 'sumo' },
@@ -1199,9 +1202,9 @@ describe('Player-triggered hazards', () => {
       stepSingleCarMovement(car, drive({ throttle: 1 }), track, DT, 'clear', [crust]);
     }
     expect(p1.vx).toBeCloseTo(325 * 1.12);
-    expect(p1.vy).toBeCloseTo(24 * Math.exp(-10.5 * 1.2 * DT));
+    expect(p1.vy).toBeCloseTo(24 * Math.exp(-10.5 * SURFACES.concrete.grip * 1.2 * DT));
     expect(p2.vx).toBeLessThan(363);
-    expect(p2.vy).toBeCloseTo(24 * Math.exp(-10.5 * DT));
+    expect(p2.vy).toBeCloseTo(24 * Math.exp(-10.5 * SURFACES.concrete.grip * DT));
   });
 
   it('keeps Foundry corners narrow, drifts on the conveyor and hits once per pendulum swing', () => {

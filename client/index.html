@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0d1117" />
+    <meta name="theme-color" content="#161f1c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="./manifest.webmanifest" />
@@ -15,21 +15,21 @@
     <main class="app-stage">
       <canvas id="game-canvas" class="game-canvas" aria-label="SUPCAR race track"></canvas>
 
+      <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <symbol id="i-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+        <symbol id="i-flag" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 2h2v20H3zM6 3h16v12H6zm0 0v4h4V3zm8 0v4h4V3zm-4 4v4h4V7zm8 0v4h4V7zM6 11v4h4v-4zm8 0v4h4v-4z" fill-rule="evenodd"/></symbol>
+        <symbol id="i-host" viewBox="0 0 24 24"><circle cx="8.5" cy="7" r="4"/><path d="M1.5 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M18.5 6v8M15 10h7"/></symbol>
+        <symbol id="i-join" viewBox="0 0 24 24"><path d="M2 12h14m-5-5 5 5-5 5M14 3h7v18h-7"/></symbol>
+        <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 20h.01"/></symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" stroke-width="3.4"/></symbol>
+        <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 5h10c4 0 5 8 5 12 0 3-3 3-4 1l-2-2H8l-2 2c-1 2-4 2-4-1C2 13 3 5 7 5ZM6 10.5h4M8 8.5v4m7-1h.01M18 9h.01"/></symbol>
+        <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14 4a6 6 0 0 0-2 6L3 18a2 2 0 0 0 3 3l8-9a6 6 0 0 0 7-7l-4 4-3-3 4-4a6 6 0 0 0-4 2Z"/></symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24"><path d="m3 21 1-5L18 2l4 4L8 20ZM15 5l4 4"/></symbol>
+        <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="M16 8q4 4 0 8m3-11q6 7 0 14"/></symbol>
+        <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
+        <symbol id="i-helmet" viewBox="0 0 32 32"><path fill="currentColor" stroke="none" d="M2 17A14 14 0 0 1 29 12H15c-2 0-2 1-2 2l3 5c.5 1 1 1 2 1h12v5L9 29l-6-4zM16 14h13l1 4H18Z"/></symbol>
+      </svg>
       <section id="home-overlay" class="overlay-screen" aria-label="Main menu">
-        <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <symbol id="i-flag" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 2h2v20H3zM6 3h16v12H6zm0 0v4h4V3zm8 0v4h4V3zm-4 4v4h4V7zm8 0v4h4V7zM6 11v4h4v-4zm8 0v4h4v-4z" fill-rule="evenodd"/></symbol>
-          <symbol id="i-host" viewBox="0 0 24 24"><circle cx="8.5" cy="7" r="4"/><path d="M1.5 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M18.5 6v8M15 10h7"/></symbol>
-          <symbol id="i-join" viewBox="0 0 24 24"><path d="M2 12h14m-5-5 5 5-5 5M14 3h7v18h-7"/></symbol>
-          <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8q10-9 20 0M5.5 12q6.5-6 13 0M9 16q3-3 6 0M12 20h.01"/></symbol>
-          <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" stroke-width="3.4"/></symbol>
-          <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 5h10c4 0 5 8 5 12 0 3-3 3-4 1l-2-2H8l-2 2c-1 2-4 2-4-1C2 13 3 5 7 5ZM6 10.5h4M8 8.5v4m7-1h.01M18 9h.01"/></symbol>
-          <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14 4a6 6 0 0 0-2 6L3 18a2 2 0 0 0 3 3l8-9a6 6 0 0 0 7-7l-4 4-3-3 4-4a6 6 0 0 0-4 2Z"/></symbol>
-          <symbol id="i-edit" viewBox="0 0 24 24"><path d="m3 21 1-5L18 2l4 4L8 20ZM15 5l4 4"/></symbol>
-          <symbol id="i-paint" viewBox="0 0 24 24"><rect x="2" y="4" width="16" height="7" rx="1.5"/><path d="M18 7.5h4v6l-11 2V18m0 0v3" /><path stroke-width="4" d="M11 18v3"/></symbol>
-          <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="M16 8q4 4 0 8m3-11q6 7 0 14"/></symbol>
-          <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z" fill="currentColor"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
-          <symbol id="i-helmet" viewBox="0 0 32 32"><path fill="currentColor" stroke="none" d="M2 17A14 14 0 0 1 29 12H15c-2 0-2 1-2 2l3 5c.5 1 1 1 2 1h12v5L9 29l-6-4zM16 14h13l1 4H18Z"/></symbol>
-        </svg>
         <div class="start-screen">
           <header class="game-header">
             <label class="driver" for="player-name-input">
@@ -44,7 +44,6 @@
             </label>
             <nav class="utilities" aria-label="Game settings">
               <button id="btn-open-garage" aria-label="Garage"><svg><use href="#i-wrench"/></svg><span>Garage</span></button>
-              <button id="btn-open-style" aria-label="Visual style"><svg><use href="#i-paint"/></svg><span id="style-pill"></span></button>
               <button id="btn-home-controls" aria-label="Controls" title="Controls"><svg><use href="#i-gamepad"/></svg></button>
               <button id="btn-home-mute" aria-label="Mute sound" title="Sound (M)"><svg><use href="#i-speaker"/></svg></button>
             </nav>
@@ -63,7 +62,6 @@
           </nav>
           <div class="showroom">
             <div class="vehicle-stage">
-              <div id="racing-number" aria-hidden="true">07</div>
               <canvas id="vehicle-model" aria-label="Drag to rotate your vehicle"></canvas>
               <img hidden id="vehicle-still" alt="" />
             </div>
@@ -80,7 +78,7 @@
           <button id="choose-mode"><svg><use href="#i-flag"/></svg><span>Game mode<strong id="mode-name"></strong></span><svg class="down"><use href="#i-arrow"/></svg></button>
           <button id="choose-track">
             <svg id="track-outline" viewBox="0 0 100 72" aria-hidden="true"><path/></svg>
-            <span>Track<strong id="track-name"></strong></span><svg class="down"><use href="#i-arrow"/></svg>
+            <span><span id="track-conditions">Track</span><strong id="track-name"></strong></span><svg class="down"><use href="#i-arrow"/></svg>
           </button>
           <span class="net-status"><svg><use href="#i-wifi"/></svg><span id="conn-badge">Local play</span></span>
         </footer>
@@ -177,15 +175,18 @@
                       <button type="button" class="seg-btn" data-track="drawbridge_gorge">Drawbridge</button>
                       <button type="button" class="seg-btn" data-track="slag_foundry">Slag Foundry</button>
                       <button type="button" class="seg-btn" data-track="crossroads_brawl">Crossroads</button>
-                      <button type="button" class="seg-btn" data-track="thunderdome_arena">Thunderdome</button>
+                      <button type="button" class="seg-btn" data-track="spruce_pass">Spruce Pass</button>
+                      <button type="button" class="seg-btn" data-track="thunderdome_arena">Quarry Bowl</button>
                     </div>
                   </div>
                   <div class="setting-group">
                     <span class="field-label">Weather</span>
-                    <div id="weather-selector" class="segmented segmented--3" role="group" aria-label="Select weather">
-                      <button type="button" class="seg-btn" data-weather="clear">Clear</button>
+                    <div id="weather-selector" class="segmented segmented--5" role="group" aria-label="Select weather">
+                      <button type="button" class="seg-btn" data-weather="clear">Sun</button>
                       <button type="button" class="seg-btn is-active" data-weather="dynamic">Dynamic</button>
-                      <button type="button" class="seg-btn" data-weather="rain">Rainstorm</button>
+                      <button type="button" class="seg-btn" data-weather="rain">Rain</button>
+                      <button type="button" class="seg-btn" data-weather="snow">Snow</button>
+                      <button type="button" class="seg-btn" data-weather="night">Night</button>
                     </div>
                   </div>
                   <div id="laps-group" class="setting-group">
@@ -229,20 +230,9 @@
         <div class="hud-top">
           <div class="hud-top-left">
             <div class="hud-stats">
-              <div class="stat-chip">
-                <span class="stat-label">POS</span>
-                <strong id="hud-rank">1/6</strong>
-              </div>
-              <div class="stat-chip stat-chip--score">
-                <span class="stat-label">PTS</span>
-                <strong id="hud-score">0</strong>
-              </div>
-              <div class="stat-chip">
-                <span class="stat-label">TIME</span>
-                <strong id="hud-timer">4:00</strong>
-              </div>
-              <div class="stat-chip">
-                <span id="hud-lap-label" class="stat-label">LAP</span>
+              <strong class="hud-position" aria-label="Position"><span id="hud-rank">1</span><em id="hud-field"> / 6</em></strong>
+              <div class="hud-lap">
+                <span id="hud-lap-label">LAP</span>
                 <strong id="hud-lap">1/5</strong>
               </div>
             </div>
@@ -259,21 +249,16 @@
           </div>
 
           <div class="hud-actions">
-            <button id="btn-hud-style" type="button" class="icon-btn icon-btn--style" aria-label="Switch visual art style">
-              <span aria-hidden="true">ART</span>
-            </button>
-            <button id="btn-hud-invite" type="button" class="icon-btn" aria-label="Invite phones over Wi-Fi">
-              <span aria-hidden="true">QR</span>
-            </button>
-            <button id="btn-hud-controls" type="button" class="icon-btn" aria-label="Control settings">
-              <span aria-hidden="true">CTL</span>
-            </button>
             <button id="btn-hud-mute" type="button" class="icon-btn" aria-label="Toggle sound">
-              <span id="mute-icon" aria-hidden="true">SFX</span>
+              <svg aria-hidden="true"><use href="#i-speaker"/></svg>
             </button>
             <button id="btn-hud-leave" type="button" class="icon-btn icon-btn--danger" aria-label="Quit or open game menu">
-              <span aria-hidden="true">MENU</span>
+              <svg aria-hidden="true"><use href="#i-menu"/></svg>
             </button>
+          </div>
+          <div class="hud-clock">
+            <strong id="hud-timer">4:00</strong>
+            <span><span id="hud-score">0</span> PTS</span>
           </div>
         </div>
 
@@ -294,7 +279,13 @@
             </div>
           </div>
           <div id="hud-mg-status" class="mg-status">AUTO-MG READY</div>
-          <div id="hud-weapon" class="weapon-status" hidden></div>
+        </div>
+        <div id="hud-weapon" class="weapon-status" hidden>
+          <div><span id="weapon-name"></span><strong id="weapon-ammo"></strong></div>
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="30" fill="#0d161849" stroke="currentColor" stroke-width="1.5"/>
+            <path id="weapon-glyph" fill="currentColor"/>
+          </svg>
         </div>
 
         <!-- PHONE / TOUCH CONTROLS (ONE FIRE BUTTON + BOOST + DIRECT STICK / L-R BUTTONS / TILT) -->
@@ -410,6 +401,10 @@
       <p id="home-mode-tagline" class="helper-text"></p>
       <span class="field-label">Track</span>
       <div id="home-track-picker" class="track-list" role="group" aria-label="Choose track"></div>
+      <p id="track-description" class="helper-text" aria-live="polite"></p>
+      <span class="field-label">Weather</span>
+      <div id="home-weather" class="segmented segmented--5" role="group" aria-label="Choose weather"></div>
+      <p id="weather-note" class="helper-text" aria-live="polite"></p>
       <form method="dialog"><button class="btn btn--primary btn--full">Done</button></form>
     </dialog>
 
@@ -442,9 +437,6 @@
           End Race for Everyone
         </button>
         <button id="btn-pause-invite" type="button" class="btn btn--secondary">Invite over Wi-Fi</button>
-        <button id="btn-pause-style" type="button" class="btn btn--secondary">
-          Switch Visual Art Style
-        </button>
         <button id="btn-pause-controls" type="button" class="btn btn--secondary">
           Controls &amp; Steering
         </button>
@@ -592,22 +584,6 @@
         </div>
         <div id="garage-horns" class="cosmetic-grid"></div>
       </div>
-    </dialog>
-
-    <!-- NATIVE MODAL DIALOG: LIVE VISUAL STYLE SWITCHER (PURE SKIN OVER SAME GAMEPLAY) -->
-    <dialog id="style-dialog" class="modal-dialog modal-dialog--wide" closedby="any" aria-labelledby="style-dialog-title">
-      <div class="dialog-head">
-        <h1 id="style-dialog-title">Visual Art Style</h1>
-        <form method="dialog">
-          <button class="icon-btn" value="close" aria-label="Close style switcher">
-            <span aria-hidden="true">✕</span>
-          </button>
-        </form>
-      </div>
-      <p class="helper-text">
-        Switch the art style live anytime without restarting. Every player can pick their own look while racing on the exact same physics.
-      </p>
-      <div id="style-modal-grid" class="style-modal-grid" role="radiogroup" aria-label="Pick live visual style"></div>
     </dialog>
 
     <script type="module" src="/src/main.ts"></script>

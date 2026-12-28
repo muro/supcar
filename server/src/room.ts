@@ -15,7 +15,7 @@ function webSocketChannel(ws: WebSocket): RaceChannel {
   };
 }
 
-const rotation = ['amiga_circuit', 'drawbridge_gorge', 'slag_foundry', 'crossroads_brawl'] as const;
+const rotation = ['amiga_circuit', 'drawbridge_gorge', 'slag_foundry', 'crossroads_brawl', 'spruce_pass'] as const;
 
 export class GameRoom extends HostedRace {
   constructor(code: string, hostId: string, config: RoomConfig, readonly quickPlay = false) {

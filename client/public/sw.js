@@ -1,4 +1,4 @@
-const CACHE_NAME = 'supcar-v10';
+const CACHE_NAME = 'supcar-v14';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -9,14 +9,10 @@ self.addEventListener('install', (event) => {
         './manifest.webmanifest',
         './icon.svg',
         './assets/supcar.svg',
-        ...['balanced', 'light', 'bike', 'chariot', 'heavy'].map(id => './assets/toybox/' + id + '.webp'),
-        './assets/themes/toybox_ground.jpg',
-        './assets/themes/toybox_road.jpg',
-        './assets/previews/toybox.jpg',
-        './assets/previews/ghibli.jpg',
-        './assets/previews/cartoon.jpg',
-        './assets/previews/cyberpunk.jpg',
-        './assets/previews/rally70s.jpg',
+        ...['balanced', 'light', 'bike', 'chariot', 'heavy'].map(id => './assets/rally/' + id + '.webp'),
+        './assets/rally/pass.webp',
+        ...['hillside', 'woodland', 'water', 'villa', 'pavement', 'branches', 'understory', 'fleet'].map(id => './assets/rally/' + id + '.webp'),
+        './assets/themes/rally70s_ground.jpg',
       ]);
       // The first page can finish loading before the worker takes control.
       // Save its actual game bundle (including the scanner) for offline joins.
@@ -24,6 +20,13 @@ self.addEventListener('install', (event) => {
       const assets = [...html.matchAll(/(?:src|href)="(\.\/assets\/[^"]+\.(?:css|js))"/g)];
       await cache.addAll(assets.map(([, path]) =>
         new Request(new URL(path, self.location.href), { cache: 'force-cache' })));
+      // Vite fingerprints the typefaces and references them relative to the stylesheet.
+      for (const [, path] of assets) {
+        if (!path.endsWith('.css')) continue;
+        const css = await (await cache.match(path)).text();
+        const fonts = [...css.matchAll(/url\(['"]?(\.\/[^'")]+\.woff2)['"]?\)/g)];
+        await cache.addAll(fonts.map(([, font]) => new URL(font, new URL(path, self.location.href)).href));
+      }
     })
   );
   self.skipWaiting();

@@ -1,13 +1,14 @@
 import {
-  CanvasTexture, DirectionalLight, Group, HemisphereLight, Mesh, MeshBasicMaterial,
-  OrthographicCamera, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator,
-  Scene, ShadowMaterial, Vector3, WebGLRenderer,
+  CanvasTexture, DirectionalLight, EquirectangularReflectionMapping, Group, HemisphereLight, Mesh, MeshBasicMaterial,
+  OrthographicCamera, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry,
+  Scene, ShadowMaterial, SRGBColorSpace, TextureLoader, Vector3, WebGLRenderer,
 } from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { CarClassId, CarState, SceneryPropDef } from '@supcar/shared';
+import type { CarClassId, CarState, TrackDefinition } from '@supcar/shared';
+import { Landscape } from './landscape.js';
+import type { cameraBounds } from '../camera.js';
 import { assemble, paintModel, props, vehicles } from './models.js';
 
-const TILE = 128;
+const TILE = 192;
 const SPAN = 7.5;
 const COLS = 3;
 const ROWS = 2;
@@ -38,6 +39,7 @@ export class ToyStudio {
   private readonly race = new OrthographicCamera(-COLS * SPAN / 2, COLS * SPAN / 2, ROWS * SPAN / 2, -ROWS * SPAN / 2, 0.1, 70);
   private readonly floor = new Group();
   private readonly contact = contactShadow();
+  private readonly landscape = new Landscape();
   private readonly models = new Map<CarClassId, Group>();
   private readonly slots = new Map<string, number>();
   private lastView = '';
@@ -49,28 +51,32 @@ export class ToyStudio {
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.gl = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
-    const room = new RoomEnvironment();
-    const pmrem = new PMREMGenerator(this.gl);
-    this.stage.environment = pmrem.fromScene(room, 0.04).texture;
-    this.stage.environmentIntensity = 0.62;
-    room.dispose();
-    pmrem.dispose();
-
-    const key = new DirectionalLight(0xfff2dd, 2.45);
-    key.position.set(5, 8, -3);
+    // Reflect the same sky and mountains as the turnout in the paint and glass.
+    new TextureLoader().load('./assets/rally/pass.webp', texture => {
+      texture.colorSpace = SRGBColorSpace;
+      texture.mapping = EquirectangularReflectionMapping;
+      this.stage.environment = texture;
+      this.stage.environmentIntensity = 1.2;
+      this.lastView = '';
+    });
+    const key = new DirectionalLight(0xffdea5, 3.3);
+    key.position.set(6, 5, 1);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.normalBias = 0.016;
     Object.assign(key.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 18 });
     this.gl.shadowMap.type = PCFSoftShadowMap;
-    const rim = new DirectionalLight(0xb5dfff, 2.85);
-    rim.position.set(-3, 4, 6);
-    const ground = new Mesh(new PlaneGeometry(40, 40), new ShadowMaterial({ color: 0x472006, opacity: 0.28 }));
+    const rim = new DirectionalLight(0xffb465, 1.85);
+    rim.position.set(-3, 3, 6);
+    const ground = new Mesh(new PlaneGeometry(40, 40), new ShadowMaterial({ color: 0x120e10, opacity: 0.65 }));
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.floor.add(ground, this.contact);
-    this.stage.add(key, rim, new HemisphereLight(0xfffcff, 0xffbb91, 0.64), this.cast, this.floor);
-    this.race.position.set(0, 25, 14);
+    const fill = new DirectionalLight(0xc9e0f7, 0.86);
+    fill.position.set(-1, 3, -6);
+    this.stage.add(key, rim, fill, new HemisphereLight(0xc7dafa, 0xc0845b, 1.05), this.cast, this.floor);
+    this.race.up.set(0, 0, -1);
+    this.race.position.set(0, 25, 0);
     this.race.lookAt(0, 0, 0);
 
     canvas.addEventListener('webglcontextlost', () => { this.lost = true; });
@@ -140,10 +146,10 @@ export class ToyStudio {
       model.position.set(0, 0, 0);
       for (const part of model.children) if (part.userData.spin) part.rotation.y = 0;
       this.cast.children.forEach((c, i) => { c.visible = i === 0; });
-      const span = id === 'heavy' || id === 'chariot' ? 7.7 : id === 'bike' ? 5.8 : 6.48;
-      const y = id === 'bike' || id === 'heavy' ? 1.15 : 0.95;
+      const span = id === 'heavy' || id === 'chariot' ? 7.7 : id === 'bike' ? 5.8 : id === 'light' ? 6.25 : 6.48;
+      const y = id === 'bike' || id === 'heavy' ? 1.15 : id === 'light' ? 0.81 : 0.95;
       const distance = Math.max(span / this.garage.aspect, id === 'heavy' ? 5.8 : id === 'chariot' ? 5.4 : 4.55) / (2 * Math.tan(this.garage.fov * Math.PI / 360));
-      this.garage.position.set(0.63, 0.385, -0.735).setLength(distance);
+      this.garage.position.set(0.58, 0.215, -0.79).setLength(distance);
       this.garage.position.y += y;
       this.garage.lookAt(0, y, 0);
     }
@@ -156,32 +162,27 @@ export class ToyStudio {
     this.gl.render(this.stage, this.garage);
   }
 
-  // Static miniatures are lit once per kind, then stamped into the cached track.
-  private readonly scenery = new Map<string, HTMLCanvasElement>();
+  // Render one pickup per paint color, then reuse it for the entire race.
+  private readonly pickups = new Map<string, HTMLCanvasElement>();
 
-  private stamp(kind: keyof typeof props, color = '') {
-    const key = kind + color;
-    const wide = kind === 'building' || kind === 'grandstand';
-    const span = wide ? 14 : 6;
-    const height = wide ? 7 : 6;
-    let stamp = this.scenery.get(key);
+  private pickupStamp(color: string) {
+    let stamp = this.pickups.get(color);
     if (!stamp) {
       this.lastView = '';
       this.gl.shadowMap.enabled = false;
       this.floor.visible = this.cast.visible = false;
-      const model = assemble(props[kind]());
-      if (color) paintModel(model, color);
+      const model = assemble(props.pickup());
+      paintModel(model, color);
       this.stage.add(model);
-      const camera = new OrthographicCamera(-span / 2, span / 2, height / 2, -height / 2, 0.1, 50);
+      const camera = new OrthographicCamera(-3, 3, 3, -3, 0.1, 50);
       camera.position.set(0, 9.5, 5);
       camera.lookAt(0, 1.5, 0);
       stamp = document.createElement('canvas');
-      stamp.width = span * 32;
-      stamp.height = height * 32;
+      stamp.width = stamp.height = 192;
       this.gl.setSize(stamp.width, stamp.height, false);
       this.gl.render(this.stage, camera);
       stamp.getContext('2d')!.drawImage(this.canvas, 0, 0);
-      this.scenery.set(key, stamp);
+      this.pickups.set(color, stamp);
       this.stage.remove(model);
       for (const part of model.children) {
         if (part instanceof Mesh) {
@@ -197,28 +198,29 @@ export class ToyStudio {
   drawPickup(ctx: CanvasRenderingContext2D, color: string) {
     if (this.lost) return false;
     // The recessed icon panel sits 1.135 units above the base of the model.
-    ctx.drawImage(this.stamp('pickup', color), -36, -38.3, 72, 72);
+    ctx.drawImage(this.pickupStamp(color), -36, -38.3, 72, 72);
     return true;
   }
 
-  drawScenery(ctx: CanvasRenderingContext2D, prop: SceneryPropDef) {
-    if (this.lost || prop.kind === 'water_pond') return false;
-    const wide = prop.kind === 'building' || prop.kind === 'grandstand';
-    const unit = wide ? prop.w / 12 : prop.w * 0.54;
-    const stamp = this.stamp(prop.kind);
-    const span = stamp.width / 32, height = stamp.height / 32;
-    ctx.save();
-    ctx.translate(prop.x, prop.y);
-    if (wide) ctx.rotate(prop.angle);
-    ctx.scale(unit, unit);
-    ctx.fillStyle = 'rgba(73, 33, 9, 0.32)';
-    ctx.beginPath();
-    if (wide) ctx.roundRect(-5.8, -0.85, 12, 2.85, 0.2);
-    else ctx.ellipse(0.48, 0.55, 1.52, 1.12, 0.45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.drawImage(stamp, -span / 2, -height / 2 - 0.8, span, height);
-    ctx.restore();
-    return true;
+  get available() { return !this.lost; }
+
+  drawLandscape(ctx: CanvasRenderingContext2D, track: TrackDefinition, bounds: ReturnType<typeof cameraBounds>,
+                branches: HTMLImageElement, garden: HTMLCanvasElement | undefined, seconds: number, rain: number, snow: boolean, width: number, height: number) {
+    if (this.lost) return;
+    // Reserve enough room for both passes. Keep the buffer dimensions constant
+    // between scenery and cars so the driver doesn't reallocate on every frame.
+    const scale = Math.min(1, 1440 / Math.max(width, height));
+    const w = Math.max(COLS * TILE, Math.round(width * scale));
+    const h = Math.max(ROWS * TILE, Math.round(height * scale));
+    if (this.lastView !== 'race' || this.canvas.width !== w || this.canvas.height !== h) {
+      this.gl.setSize(w, h, false);
+      this.gl.shadowMap.enabled = false;
+      this.floor.visible = false;
+      this.lastView = 'race';
+    }
+    this.gl.setViewport(0, 0, w, h);
+    this.landscape.draw(this.gl, track, bounds, branches, garden, seconds, rain, snow);
+    ctx.drawImage(this.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
   }
 
   hasModel(id: string) {
@@ -265,7 +267,12 @@ export class ToyStudio {
         model.position.sub(new Vector3(0, 0.85, 0).applyQuaternion(model.quaternion));
       }
     }
+    const y = this.canvas.height - ROWS * TILE;
+    this.gl.setViewport(0, y, COLS * TILE, ROWS * TILE);
+    this.gl.setScissor(0, y, COLS * TILE, ROWS * TILE);
+    this.gl.setScissorTest(true);
     this.gl.render(this.stage, this.race);
+    this.gl.setScissorTest(false);
   }
 
   drawCar(ctx: CanvasRenderingContext2D, car: CarState) {
@@ -275,7 +282,7 @@ export class ToyStudio {
     ctx.save();
     ctx.rotate(-car.angle);
     ctx.drawImage(this.canvas, slot % COLS * TILE, Math.floor(slot / COLS) * TILE, TILE, TILE,
-      -size / 2, -size / 2 - 4, size, size);
+      -size / 2, -size / 2, size, size);
     ctx.restore();
     return true;
   }

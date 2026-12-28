@@ -1,0 +1,160 @@
+import {
+  CanvasTexture, DoubleSide, InstancedMesh, Matrix4, PerspectiveCamera, Scene, ShaderMaterial, Texture, Vector3, WebGLRenderer,
+} from 'three';
+import type { TrackDefinition } from '@supcar/shared';
+import type { cameraBounds } from '../camera.js';
+import { sceneryFor, type Planting } from '../scenery.js';
+import { gardenModel } from './garden.js';
+
+type View = ReturnType<typeof cameraBounds>;
+type Kind = Planting['kind'];
+
+// World coordinates are shared with the road. Gusts travel across the course,
+// not across the display. Height keeps the roots still, even in a storm.
+const vertexShader = `
+  attribute vec3 pigment;
+  uniform float seconds, rain, bend, snow;
+  uniform bool shadow;
+  varying vec3 paint;
+  varying vec2 tex;
+  void main() {
+    vec3 root = instanceMatrix[3].xyz;
+    vec3 p = (instanceMatrix * vec4(position, 1.)).xyz;
+    vec3 n = normalize(mat3(instanceMatrix) * normal);
+    if (bend > 0.) {
+      float phase = dot(root.xz, vec2(0.021, -0.008));
+      float gust = sin(seconds * 2.35 - phase) + 0.47 * sin(seconds * 4.1 - phase * 1.7);
+      float ripple = sin(seconds * 6.2 - dot(p.xz, vec2(0.13, 0.07)));
+      float strength = bend * p.y * (0.36 + 0.64 * rain);
+      p.xz += strength * vec2(0.78 + 0.79 * gust + 0.21 * ripple, 0.34 * gust - 0.27 + 0.16 * ripple);
+    }
+    if (shadow) {
+      p.xz += vec2(0.53, 0.48) * p.y;
+      p.y = 0.;
+    } else {
+      // A modest oblique projection reveals the near wall. The ground plane
+      // stays exactly aligned with the top-down camera at every zoom.
+      p.z -= 0.54 * p.y;
+    }
+    float sun = dot(n * (n.y < 0. ? -1. : 1.), normalize(vec3(-0.65,0.88,-0.5)));
+    float light = mix(0.91 + 0.19 * sun, 0.92, rain);
+    paint = pigment * light;
+    tex = vec2(uv.x / 540., 1. - uv.y / 540.);
+    gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.);
+  }
+`;
+
+const fragmentShader = `
+  uniform sampler2D villa, branches;
+  uniform float bend;
+  uniform bool shadow;
+  uniform float rain, snow;
+  varying vec2 tex;
+  varying vec3 paint;
+  void main() {
+    vec4 sampleColor = vec4(1.);
+    if (tex.x >= 0.) {
+      sampleColor = bend > 0. ? texture2D(branches, tex) : texture2D(villa, tex);
+      if (sampleColor.a < 0.36) discard;
+    }
+    if (shadow) {
+      // Opaque writes of the same premultiplied value give one clean shadow
+      // even where hundreds of branches overlap on the ground.
+      float opacity = mix(0.55, 0.18, rain);
+      gl_FragColor = vec4(vec3(0.085, 0.075, 0.21) * opacity, opacity);
+    } else {
+      vec3 color = paint * sampleColor.rgb;
+      float cover = smoothstep(0.11, 0.56, color.g) * 0.76 + 0.06;
+      gl_FragColor = vec4(mix(color, vec3(0.86, 0.93, 1.), snow * cover), 1.);
+    }
+  }
+`;
+
+const flexibility = { villa: 0, pine: 0.083, fir: 0.075, cypress: 0.085, grass: 0.52, fern: 0.45, flowers: 0.34 };
+
+export class Landscape {
+  private readonly scene = new Scene();
+  private readonly camera = new PerspectiveCamera(30, 1, 1, 12000);
+  private readonly transform = new Matrix4();
+  private readonly scale = new Vector3();
+  private readonly layers = new Map<Kind, { mesh: InstancedMesh; plants: Planting[] }>();
+  private readonly surface = new ShaderMaterial({
+    side: DoubleSide, vertexShader, fragmentShader,
+    uniforms: {
+      snow: { value: 0 }, rain: { value: 0 }, seconds: { value: 0 }, bend: { value: 0 },
+      branches: { value: null as Texture | null },
+      shadow: { value: false }, villa: { value: null as CanvasTexture | null },
+    },
+  });
+  private current?: TrackDefinition;
+
+  private populate(track: TrackDefinition) {
+    this.current = track;
+    for (const layer of this.layers.values()) {
+      layer.mesh.dispose();
+      layer.mesh.geometry.dispose();
+    }
+    this.layers.clear();
+    this.scene.clear();
+    const layout = sceneryFor(track);
+    for (const kind of Object.keys(flexibility) as Kind[]) {
+      const plants = layout.filter(o => o.kind === kind);
+      if (!plants.length) continue;
+      const mesh = new InstancedMesh(gardenModel(kind), this.surface, plants.length);
+      mesh.frustumCulled = false;
+      mesh.onBeforeRender = () => {
+        this.surface.uniforms.bend.value = flexibility[kind];
+        this.surface.uniformsNeedUpdate = true;
+      };
+      this.layers.set(kind, { mesh, plants });
+      this.scene.add(mesh);
+    }
+  }
+
+  draw(gl: WebGLRenderer, track: TrackDefinition, view: View, branches: HTMLImageElement, garden: HTMLCanvasElement | undefined,
+       seconds: number, rain: number, snow: boolean) {
+    if (this.current !== track) this.populate(track);
+    const uniforms = this.surface.uniforms;
+    if (!uniforms.branches.value) {
+      uniforms.branches.value = new Texture(branches);
+      uniforms.branches.value.needsUpdate = true;
+    }
+    if (garden && !uniforms.villa.value) uniforms.villa.value = new CanvasTexture(garden);
+    uniforms.seconds.value = seconds;
+    uniforms.rain.value = rain;
+    uniforms.snow.value = snow ? 1 : 0;
+    const { left, right, top, bottom } = view;
+    const distance = Math.max(2650, (right - left) * 2, (bottom - top) * 2);
+    this.camera.aspect = (right - left) / (bottom - top);
+    this.camera.fov = 360 / Math.PI * Math.atan((bottom - top) / (2 * distance));
+    this.camera.far = distance + 500;
+    this.camera.position.set((left + right) / 2, distance, (top + bottom) / 2);
+    this.camera.rotation.x = -Math.PI / 2;
+    this.camera.updateProjectionMatrix();
+    for (const [kind, { mesh, plants }] of this.layers) {
+      let visible = 0;
+      for (const { x, y, size, angle } of plants) {
+        const margin = kind === 'villa' ? size * 620 : kind === 'cypress' ? size * 11
+          : kind === 'fir' || kind === 'pine' ? size * 3.5 : size * 54;
+        if (x < left - margin || x > right + margin || y < top - margin || y > bottom + margin) continue;
+        this.transform.makeRotationY(angle).scale(this.scale.setScalar(size));
+        mesh.setMatrixAt(visible++, this.transform.setPosition(x, 0, y));
+      }
+      mesh.count = visible;
+      mesh.visible = visible > 0;
+      if (visible) mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Draw the same bent geometry projected onto the ground first, then the
+    // visible models. Keep one depth buffer and one WebGL context for the race.
+    uniforms.shadow.value = true;
+    gl.render(this.scene, this.camera);
+    gl.autoClear = false;
+    try {
+      uniforms.shadow.value = false;
+      gl.render(this.scene, this.camera);
+    } finally {
+      gl.autoClear = true;
+    }
+  }
+}

@@ -27,7 +27,7 @@ npm start
 
 Open the printed `http://<your-wifi-ip>:3000` address and tap **Host Lobby**. Other players on the same Wi-Fi can scan the lobby QR or open that address and enter the four-character code in **Join Lobby**. This works without internet access.
 
-On a local server, **Quick Play** can group players starting Checkpoint Brawl on Iron Crossing GP. It leaves host-created lobbies alone. If Wi-Fi drops, keep the tab open. The game tries to reconnect for 15 seconds and restores the same car, score and host role if successful. The race keeps running during that time.
+On a local server, **Quick Play** can group players starting Checkpoint Brawl on Iron Crossing GP with dynamic weather. It leaves host-created lobbies alone. If Wi-Fi drops, keep the tab open. The game tries to reconnect for 15 seconds and restores the same car, score and host role if successful. The race keeps running during that time.
 
 For local development with hot reload:
 
@@ -39,7 +39,7 @@ npm run dev
 
 Phone and desktop hosts use the same race engine in `shared/src/hostedRace.ts`. It handles players, bots, settings, controls, match transitions and race updates. The phone uses WebRTC and the desktop uses WebSockets.
 
-Only the host can end an active race for everyone. Guests can quit individually. After the finish, anyone can request a rematch or return the group to the lobby. Sumo uses Thunderdome so every driver starts inside the ring.
+Only the host can end an active race for everyone. Guests can quit individually. After the finish, anyone can request a rematch or return the group to the lobby. Sumo uses Quarry Bowl so every driver starts inside the ring.
 
 ### How much data does a race use?
 
@@ -79,11 +79,17 @@ For a new deployment, store these as Wrangler secrets on the pairing Worker. Kee
 - `REPORT_KEY` is a random 32-byte owner password encoded as base64url. Save a private copy when creating or rotating it.
 - `ALERT_TO` is the verified owner email address. Configure an allowed sender on the domain in the Worker and Wrangler configuration.
 
-## Toybox Diorama
+## 70s Rally
 
 Use the arrows on the home screen to browse the five vehicles. Drag a vehicle to turn it, double-click to reset the view, and pick a paint color. Choose a mode and track along the bottom of the screen.
 
-The Toybox style uses Three.js for live vehicles and renders the miniature scenery once for the top-down track. Browsers without WebGL 2 use still previews and the canvas racers. The models live in `client/src/toybox`.
+New drivers start with the red No. 17 Interceptor. The blue Vagabond is one step to the right. Open **Track** to choose from five road courses and the Quarry Bowl arena, then pick Sun, Dynamic, Rain, Snow or Night. The [illustrated course guide](docs/courses/README.md) shows all six maps, how to use the shortcuts and which surfaces need earlier braking.
+
+Three.js renders the cars, villas and vegetation. The client paints the roads and landscape once per course and snow cover. Rain brings stronger gusts, softer shadows, puddles and less grip. Spruce Pass keeps its ice and deep snow even when the sun comes out. Slag Foundry runs its changing weather at night.
+
+The [nine-second preview](docs/screenshots/rally-weather.mp4) uses a staged camera and a shorter weather cycle. Compare the same bend in [sunshine](docs/screenshots/rally-sun.jpg) and [rain](docs/screenshots/rally-rain.jpg).
+
+The system setting for reduced motion stops the wind animation. Browsers without WebGL 2 use painted scenery, still previews and overhead sprites, with canvas animation for the chariot blades. Rain and grip changes still work. The models live in `client/src/toybox`, the placement rules in `client/src/scenery.ts` and the ground artwork in `client/src/rally.ts`. See the [garage](docs/screenshots/rally-menu.jpg), [race](docs/screenshots/rally-race.jpg) and [touch controls](docs/screenshots/rally-mobile.jpg).
 
 ## Gameplay — Checkpoint Brawl
 - **Score points** by passing checkpoints (+25, +10 leader bonus), completing laps (+75), and wrecking rivals (+60, +20 assist).

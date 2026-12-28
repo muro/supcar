@@ -89,6 +89,32 @@ describe('SUPCAR client systems', () => {
     expect(resolution.sample(2, 1 / 60)).toBe(2);
   });
 
+  it.each([[390, 844], [568, 320]])('keeps the driver clear of the edges at speed on %i × %i', (width, height) => {
+    const state = createInitialGameState('CAM', 'p1', {
+      trackId: 'amiga_circuit', mode: 'race', weather: 'clear', botCount: 0, isPublic: false,
+    }, createSimContext(7));
+    state.phase = 'racing';
+    const car = createCarState({
+      id: 'p1', name: 'P1', color: '#ef251b', carClass: 'light', isBot: false, slotIndex: 0, track: TRACKS.amiga_circuit,
+    });
+    state.cars.push(car);
+    const camera = createCamera(car.x, car.y);
+    // Approach along the short axis, then spin after a hit.
+    car.speed = 470;
+    car.boosting = true;
+    for (const direction of [1, -1]) {
+      car.vx = width < height ? direction * car.speed : 0;
+      car.vy = height < width ? direction * car.speed : 0;
+      for (let i = 0; i < 55; i++) {
+        car.x += car.vx / 60;
+        car.y += car.vy / 60;
+        updateDynamicCamera(camera, state, car, width, height, 1 / 60);
+        expect(Math.abs(camera.x - car.x) * camera.zoom).toBeLessThan(width * 0.35);
+        expect(Math.abs(camera.y - car.y) * camera.zoom).toBeLessThan(height * 0.35);
+      }
+    }
+  });
+
   it('zooms out dynamically at high speed and during nearby combat', () => {
     const ctx = createSimContext(7);
     const state = createInitialGameState(

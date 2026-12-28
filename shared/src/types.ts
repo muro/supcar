@@ -17,6 +17,7 @@ export const CAR_LENGTH = 44;
 export const CAR_WIDTH = 24;
 export const CAR_MAX_HP = 100;
 export const CAR_MAX_NITRO = 100;
+export const BOOST_PAD_MAX_SPEED = 520;
 export const RESPAWN_TIME = 2.2;
 export const SPLASH_RESPAWN_TIME = 0.95;
 export const SPAWN_SHIELD_TIME = 1.6;
@@ -123,11 +124,12 @@ export type TrackId =
   | 'drawbridge_gorge'
   | 'crossroads_brawl'
   | 'thunderdome_arena'
-  | 'slag_foundry';
+  | 'slag_foundry'
+  | 'spruce_pass';
 
 export type GameModeId = 'race' | 'boss_raid' | 'sumo' | 'bomb_tag' | 'crown' | 'leash';
-export type WeatherSetting = 'clear' | 'rain' | 'dynamic';
-export type ActiveWeather = 'clear' | 'rain';
+export type ActiveWeather = 'clear' | 'rain' | 'snow' | 'night';
+export type WeatherSetting = ActiveWeather | 'dynamic';
 
 export type SpecialWeaponType =
   | 'mine'
@@ -327,12 +329,12 @@ export const GAME_MODES: Record<GameModeId, GameModeMeta> = {
 };
 
 export const CAR_PALETTE = [
-  '#ff3b30', // Crimson Rally
-  '#00d4ff', // Amiga Cyan
+  '#ef251b', // Vermilion
+  '#1262c7', // Cobalt
   '#ffd60a', // Turbo Yellow
-  '#32d74b', // Acid Lime
+  '#15865d', // Racing green
   '#ff9f0a', // Nitro Orange
-  '#bf5af2', // Neon Violet
+  '#9246d8', // Violet
 ] as const;
 
 export const BOT_NAMES = [

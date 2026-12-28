@@ -1,7 +1,7 @@
 import { ExtrudeGeometry, Group, Mesh, Shape } from 'three';
 import { kit } from './kit.js';
 
-/** Vagabond — short wheelbase, big arches, twin hood cannons. */
+/** Vagabond — box flares, twin stripes and four amber driving lights. */
 export function balanced(): Group {
   const { root, box, hull, cylinder, beam, wheel, material } = kit();
   const axles = [-1.32, 1.32];
@@ -29,19 +29,20 @@ export function balanced(): Group {
     [1.9, -1.24, 0.11, 0.72, 0.12],
   ], 0.02);
   box('ink', [0.07, 0.054, 1.62], [0.938, 1.188, 0], 0.018);
-  box('#6596ae', [0.035, 0.01, 1.29], [0.362, 1.713, 0], 0.003, [0, 0, -0.757]);
+  box('ink', [0.15, 0.014, 1.56], [0.379, 1.708, 0], 0, [0, 0, -0.757]);
 
-  // Uninterrupted white center band across wing, roof and nose with a paint pinstripe.
-  for (const s of [-1, 1]) {
-    box('white', [1.37, 0.015, 0.22], [-0.565, 1.901, s * 0.137], 0.005);
-    box('white', [1.009, 0.012, 0.22], [1.46, 1.162, s * 0.137], 0.004);
-    box('paint', [0.115, 0.3, 0.09], [-1.62, 1.84, s * 0.695], 0.016, [0, 0, 0.45]);
+  // Twin ivory stripes run over the hatch, roof and bonnet.
+  for (const side of [-1, 1]) {
+    const z = side * 0.157;
+    box('white', [1.44, 0.015, 0.24], [-0.565, 1.901, z], 0.005);
+    box('white', [1.009, 0.012, 0.24], [1.46, 1.162, z], 0.004);
+    box('white', [0.26, 0.016, 0.24], [-1.905, 1.158, z], 0.003);
+    box('white', [0.017, 0.275, 0.24], [-2.026, 0.995, z]);
+    for (let i = 0; i < 5; i++) {
+      box('ink', [0.031, 0.02, 0.244], [1.38 + i * 0.054, 1.16, 0.59 * side]);
+    }
   }
-  box('ink', [0.37, 0.082, 2.095], [-1.76, 2.008, 0], 0.03, [0, 0, -0.106]);
-  box('paint', [0.34, 0.06, 2.076], [-1.76, 2.054, 0], 0.019, [0, 0, -0.106]);
-  box('white', [0.34, 0.015, 0.495], [-1.76, 2.084, 0], 0.006, [0, 0, -0.106]);
-  box('ink', [0.42, 0.11, 0.36], [1.195, 1.217, 0], 0.028, [0, 0, 0.081]);
-  box('alloy', [0.02, 0.04, 0.26], [1.405, 1.23, 0], 0.005);
+  box('ink', [0.13, 0.065, 1.69], [-1.455, 1.814, 0], 0.02);
 
   // Square grille, split front valance and lower skid plate.
   box('ink', [0.14, 0.395, 1.884], [2.051, 0.866, 0], 0.05);
@@ -75,7 +76,7 @@ export function balanced(): Group {
 
   for (const s of [-1, 1]) {
     for (const axle of axles) {
-      wheel(axle, 1.04 * s, 0.554, 0.457, 'white', 'gold');
+      wheel(axle, 1.04 * s, 0.554, 0.457, 'alloy', 'ink');
       for (const geometry of [flare, insert]) {
         const piece = new Mesh(geometry, material(geometry === flare ? 'paint' : 'ink'));
         piece.position.set(axle, 0.554, 0.95 * s);
@@ -93,25 +94,34 @@ export function balanced(): Group {
     box('chrome', [0.035, 0.091, 0.177], [0.511, 1.272, 1.154 * s], 0.016);
     box('ink', [0.196, 0.056, 0.044], [-0.438, 1.012, 1.051 * s], 0.016);
 
-    // Door number, readable from either flank.
-    box('white', [0.626, 0.575, 0.031], [0, 0.766, 1.043 * s], 0.014);
-    box('ink', [0.365, 0.101, 0.016], [0, 0.941, 1.066 * s], 0.004);
-    box('ink', [0.126, 0.411, 0.016], [0.011 * s, 0.76, 1.068 * s], 0.004, [0, 0, -0.515 * s]);
+    // Period rally roundel, sill stripes and mud flaps.
+    box('gold', [1.17, 0.067, 0.032], [0, 0.507, 1.052 * s]);
+    box('#ec6a22', [1.17, 0.067, 0.032], [0, 0.574, 1.052 * s]);
+    for (const axle of axles) {
+      box('tire', [0.065, 0.42, 0.4], [axle - 0.61, 0.317, s * 0.99], 0.01, [0, 0, -0.12]);
+    }
+    cylinder('white', 0.323, 0.046, [0, 0.766, 1.048 * s], 'z', 32);
+    box('ink', [0.34, 0.085, 0.016], [0, 0.922, 1.078 * s], 0.004);
+    box('ink', [0.106, 0.39, 0.016], [0.011 * s, 0.751, 1.078 * s], 0.004, [0, 0, -0.515 * s]);
 
-    // Paired oversized cannon pods with gold collars and dark bores.
-    box('ink', [0.487, 0.195, 0.347], [1.268, 1.246, 0.582 * s], 0.039);
-    cylinder('alloy', 0.147, 0.512, [1.317, 1.351, 0.582 * s], 'x', 10);
-    cylinder('ink', 0.097, 0.603, [1.864, 1.351, 0.582 * s], 'x', 12);
-    cylinder('gold', 0.125, 0.099, [1.632, 1.351, 0.582 * s], 'x', 12);
-    cylinder('alloy', 0.137, 0.208, [2.139, 1.351, 0.582 * s], 'x', 12);
-    cylinder('tire', 0.089, 0.016, [2.244, 1.351, 0.582 * s], 'x', 12);
-
-    box('chrome', [0.078, 0.297, 0.408], [2.114, 0.869, 0.681 * s], 0.032);
-    box('lamp', [0.056, 0.239, 0.349], [2.148, 0.869, 0.681 * s], 0.026);
+    // Paired chrome-bezel driving lights and amber fog lights.
+    for (const outer of [true, false]) {
+      const z = (outer ? 0.71 : 0.31) * s;
+      const y = 0.866;
+      const x = 2.135;
+      cylinder('ink', 0.198, 0.17, [x - 0.06, y, z], 'x');
+      cylinder('chrome', 0.18, 0.07, [x + 0.02, y, z], 'x');
+      cylinder('#ffb818', 0.15, 0.04, [x + 0.05, y, z], 'x');
+      for (let i = -2; i <= 2; i++) {
+        box(outer ? '#ffe49a' : '#ffdb78', [0.01, 0.24 - i * i * 0.016, 0.014],
+          [x + 0.07, y, z + i * 0.049]);
+      }
+    }
     box('gold', [0.07, 0.1, 0.231], [2.18, 0.47, 0.819 * s], 0.02);
     box('tail', [0.08, 0.19, 0.49], [-2.08, 0.86, 0.635 * s], 0.028);
     cylinder('chrome', 0.092, 0.24, [-2.085, 0.28, 0.687 * s], 'x', 12);
     cylinder('ink', 0.066, 0.022, [-2.206, 0.28, 0.687 * s], 'x', 12);
   }
+  root.scale.set(1, 0.853, 0.88);
   return root;
 }

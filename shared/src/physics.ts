@@ -1,5 +1,7 @@
+import { initialWeather, isWeather, snowCover, SURFACES } from './surfaces.js';
 import {
   ActiveWeather,
+  BOOST_PAD_MAX_SPEED,
   BossState,
   CALTROPS_AMMO,
   CALTROPS_DAMAGE,
@@ -450,13 +452,12 @@ export function createInitialGameState(
   const safeConfig: RoomConfig = {
     trackId: trackForMode(mode, config.trackId),
     mode,
-    weather: config.weather ?? 'dynamic',
+    weather: isWeather(config.weather) ? config.weather : 'dynamic',
     botCount: config.botCount ?? 3,
     laps: config.laps ?? DEFAULT_LAPS,
     isPublic: Boolean(config.isPublic),
   };
   const track = TRACKS[safeConfig.trackId];
-  const initialWeather: ActiveWeather = safeConfig.weather === 'rain' ? 'rain' : 'clear';
   return {
     roomCode,
     hostId,
@@ -465,7 +466,7 @@ export function createInitialGameState(
     time: 0,
     phase: 'lobby',
     phaseTimer: 0,
-    weather: initialWeather,
+    weather: initialWeather(track, safeConfig.weather),
     weatherTimer: 32,
     overdriveActive: false,
     suddenDeath: false,
@@ -575,7 +576,7 @@ function resetGrid(
 export function resetCarsForMatch(state: GameState, ctx: SimContext): void {
   state.config.trackId = trackForMode(state.config.mode, state.config.trackId);
   const track = TRACKS[state.config.trackId];
-  state.weather = state.config.weather === 'rain' ? 'rain' : 'clear';
+  state.weather = initialWeather(track, state.config.weather);
   state.weatherTimer = 32 + nextRand(ctx) * 16;
   resetGrid(state, ctx, track, 'match');
   state.phase = 'countdown';
@@ -586,6 +587,7 @@ export function resetCarsForMatch(state: GameState, ctx: SimContext): void {
 }
 
 export function returnStateToLobby(state: GameState, ctx: SimContext): void {
+  state.weather = initialWeather(TRACKS[state.config.trackId], state.config.weather);
   resetGrid(state, ctx, TRACKS[state.config.trackId], 'lobby');
   state.boss = null;
   state.crown = null;
@@ -749,7 +751,7 @@ function spawnSurfaceZone(
   radius: number,
   ttl: number,
   ownerId: string | null,
-  strip?: TrackDefinition['slagLadle']
+  strip?: { length: number; width: number; angle: number }
 ): void {
   // Check immediate elemental reactions on overlap!
   for (const z of state.surfaceZones) {
@@ -1352,8 +1354,10 @@ function triggerEmpPulse(state: GameState, ctx: SimContext, car: CarState): void
   }
   const empTrack = TRACKS[state.config.trackId];
   for (const ford of empTrack.waterFords) {
-    if (Math.hypot(ford.x - car.x, ford.y - car.y) <= EMP_RADIUS + 95) {
-      spawnSurfaceZone(state, ctx, 'electrified_water', ford.x, ford.y, 92, ELECTRIFIED_TTL, car.id);
+    const dx = Math.max(0, Math.abs(car.x - ford.x) - ford.length / 2);
+    const dy = Math.max(0, Math.abs(car.y - ford.y) - ford.width / 2);
+    if (Math.hypot(dx, dy) <= EMP_RADIUS) {
+      spawnSurfaceZone(state, ctx, 'electrified_water', ford.x, ford.y, ford.length / 2, ELECTRIFIED_TTL, car.id, ford);
       pushEvent(state, ctx, 'water_shock', ford.x, ford.y, { actorId: car.id, label: 'RIVER ELECTRIFIED!' });
     }
   }
@@ -1585,20 +1589,17 @@ export function stepSingleCarMovement(
         if (z.kind === 'water' || z.kind === 'electrified_water') onWater = true;
       }
     }
-    for (const ford of track.waterFords) {
-      const dx = car.x - ford.x;
-      const dy = car.y - ford.y;
-      const cos = Math.cos(-ford.angle);
-      const sin = Math.sin(-ford.angle);
-      const lx = dx * cos - dy * sin;
-      const ly = dx * sin + dy * cos;
-      if (Math.abs(lx) <= ford.length * 0.52 && Math.abs(ly) <= ford.width * 0.52) {
-        onWater = true;
-        car.burnTimer = 0;
-        break;
-      }
+    if (qBefore.material === 'ford') {
+      onWater = true;
+      car.burnTimer = 0;
     }
   }
+
+  const grounded = car.z <= 1;
+  const material = grounded ? snowCover(qBefore.material, weather === 'snow', car.offRoad) : 'asphalt';
+  const surface = SURFACES[material];
+  const wet = grounded && weather === 'rain';
+  const traction = wet ? (material === 'steel' || material === 'cobbles' || material === 'timber' ? 0.68 : 0.82) : 1;
 
   // Nitro boost logic
   const wantsBoost = input.boost && car.nitro > 4 && throttle >= -0.1;
@@ -1629,8 +1630,8 @@ export function stepSingleCarMovement(
 
   const baseMax = wantsBoost ? 455 : 325;
   const maxSpeed = baseMax * spec.speedMult * damageSpeedFactor * offRoadFactor * speedMod;
-  const accel = (wantsBoost ? 545 : 375) * spec.accelMult * damageAccelFactor * (car.slingshotTimer > 0 ? 1.35 : 1.0);
-  const brakeForce = 580;
+  const accel = (wantsBoost ? 545 : 375) * surface.drive * traction * spec.accelMult * damageAccelFactor * (car.slingshotTimer > 0 ? 1.35 : 1.0);
+  const brakeForce = 580 * surface.brake * traction;
   const reverseMax = -140;
 
   const oldFx = Math.cos(car.angle);
@@ -1646,7 +1647,7 @@ export function stepSingleCarMovement(
   const plowTurnScale = spec.boostPlow && wantsBoost ? 0.72 : 1.0;
 
   const targetTurnRate =
-    steer * 2.55 * spec.turnMult * lowSpeedScale * highSpeedTaper * airControl * plowTurnScale * reverseSign;
+    steer * 2.55 * surface.steer * (wet ? 0.92 : 1) * spec.turnMult * lowSpeedScale * highSpeedTaper * airControl * plowTurnScale * reverseSign;
   const angSmooth = 1 - Math.exp(-16 * dt);
   car.angularVel += (targetTurnRate - car.angularVel) * angSmooth;
   car.angle = normalizeAngle(car.angle + car.angularVel * dt);
@@ -1666,17 +1667,19 @@ export function stepSingleCarMovement(
       forwardSpeed = Math.min(maxSpeed, forwardSpeed + accel * throttle * dt);
     }
   } else if (throttle < -0.02) {
-    if (forwardSpeed > 20) {
+    if (forwardSpeed > 0) {
       forwardSpeed = Math.max(0, forwardSpeed + brakeForce * throttle * dt);
     } else if (car.hp < car.maxHp && Math.abs(forwardSpeed) <= 20 && car.stillTimer > 0) {
       forwardSpeed *= Math.max(0, 1 - 10 * dt);
     } else {
-      forwardSpeed = Math.max(reverseMax, forwardSpeed + 280 * throttle * dt);
+      forwardSpeed = Math.max(reverseMax, forwardSpeed + 280 * surface.drive * throttle * dt);
     }
   } else {
     const drag = car.offRoad ? 2.0 : 1.6;
     forwardSpeed *= Math.max(0, 1 - drag * dt);
   }
+
+  forwardSpeed *= Math.exp(-surface.drag * dt);
 
   // Gentle cornering speed scrub (reduced in Karussell banked bowl!)
   if (Math.abs(steer) > 0.45 && forwardSpeed > 190 && !wantsBoost && car.z <= 1 && !car.inKarussell) {
@@ -1687,16 +1690,16 @@ export function stepSingleCarMovement(
     forwardSpeed += (maxSpeed - forwardSpeed) * Math.min(1, (car.offRoad ? 2.6 : 2.5) * dt);
   }
 
-  // Controlled grip: weather rain (-12%), oil (-35% powerslide, never uncontrollable!), Karussell (+25%)
+  // Resolve tyre slip separately from steering and longitudinal braking.
   const sharpCorner = Math.abs(steer) > 0.7 && forwardSpeed > 215 && car.z <= 1;
   let lateralGrip = car.z > 2 ? 0.8 : sharpCorner ? 5.6 : car.offRoad ? 6.8 : 10.5;
   if (car.inKarussell) lateralGrip *= 1.25;
   if (onCrust) lateralGrip *= 1.2;
-  if (weather === 'rain' && car.z <= 1) lateralGrip *= 0.88;
+  lateralGrip *= surface.grip * traction;
   if (onOil && car.z <= 1) lateralGrip *= 0.65;
 
   lateralSpeed *= Math.exp(-lateralGrip * dt);
-  car.drifting = (sharpCorner || onOil) && Math.abs(lateralSpeed) > 30;
+  car.drifting = grounded && (sharpCorner || onOil || surface.grip * traction < 0.87) && Math.abs(lateralSpeed) > 30;
 
   // Drift Coupe (Interceptor) & others recharge Nitro while drifting!
   if (car.drifting && !wantsBoost) {
@@ -1759,20 +1762,16 @@ export function stepSingleCarMovement(
         car.vx += pfx * 320 * dt * 6;
         car.vy += pfy * 320 * dt * 6;
         const spd = Math.hypot(car.vx, car.vy);
-        if (spd > 520) {
-          car.vx = (car.vx / spd) * 520;
-          car.vy = (car.vy / spd) * 520;
+        if (spd > BOOST_PAD_MAX_SPEED) {
+          car.vx = (car.vx / spd) * BOOST_PAD_MAX_SPEED;
+          car.vy = (car.vy / spd) * BOOST_PAD_MAX_SPEED;
         }
         car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 30 * dt);
         hitBoostPad = true;
       }
     }
 
-    const allRamps = [...track.jumpRamps];
-    if (track.trainCrossing) allRamps.push(track.trainCrossing.sideJumpRamp);
-    if (track.drawbridge) allRamps.push(track.drawbridge.bypassRamp);
-
-    for (const ramp of allRamps) {
+    for (const ramp of track.allRamps) {
       const dx = car.x - ramp.x;
       const dy = car.y - ramp.y;
       const cos = Math.cos(-ramp.angle);
@@ -1827,8 +1826,9 @@ export function stepSingleCarMovement(
   car.y = clamp(car.y, 40, track.worldHeight - 40);
   // Project onto the cut itself while driving through it. The nearest main-road
   // sample can jump to the opposite side of a hairpin halfway along the lane.
-  const cut = queryShortcutLane(track.shortcuts, car.x, car.y);
-  const entering = cut && cut.fraction > 0.025 && cut.fraction < 0.14 &&
+  const cut = car.shortcutId === null ? qAfter.shortcut : queryShortcutLane(track.shortcuts, car.x, car.y);
+  const entering = cut && qAfter.shortcut && cut.fraction < 0.32 &&
+    Math.abs(car.splineDist - cut.lane.entryDist) < 560 &&
     car.vx * cut.tx + car.vy * cut.ty > car.speed * 0.55;
   if (cut && cut.dist <= cut.lane.halfWidth + 14 && cut.fraction < 0.99 &&
       (car.shortcutId === cut.lane.id || entering)) {
@@ -2422,17 +2422,20 @@ export function stepSimulation(
   if (state.config.weather === 'dynamic') {
     state.weatherTimer -= dt;
     if (state.weatherTimer <= 0) {
-      state.weather = state.weather === 'clear' ? 'rain' : 'clear';
+      const [first, second] = track.conditions;
+      state.weather = state.weather === first ? second : first;
       state.weatherTimer = state.weather === 'rain' ? 28 : 34;
       pushFeed(
         state,
         ctx,
-        state.weather === 'rain' ? 'RAINSTORM rolling in! Watch the grip & puddles!' : 'Skies clearing up!',
+        state.weather === 'rain' ? 'Rain starting. Brake earlier.' :
+          state.weather === 'snow' ? 'Snow falling. Watch the drifts.' :
+          state.weather === 'night' ? 'The rain has stopped. Night shift resumes.' : 'Skies clearing up!',
         '#00d4ff'
       );
     }
   } else {
-    state.weather = state.config.weather === 'rain' ? 'rain' : 'clear';
+    state.weather = initialWeather(track, state.config.weather);
   }
 
   // Periodic rainstorm puddles
