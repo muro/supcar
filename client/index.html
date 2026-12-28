@@ -108,6 +108,7 @@
                   </button>
                   <div class="invite-meta">
                     <strong id="phone-network">Same Wi-Fi only</strong>
+                    <p class="error-banner" data-network-warning role="alert" hidden></p>
                     <p class="helper-text" id="phone-instructions" role="status"></p>
                     <div class="phone-invite-actions">
                       <button id="phone-share" type="button" class="btn btn--accent btn--sm" hidden>Share link</button>
@@ -213,6 +214,7 @@
                   <span id="ready-summary" class="status-pill">0/1 Ready</span>
                 </div>
                 <ul id="roster-list" class="roster-list"></ul>
+                <p id="joining-hint" class="helper-text" role="status" hidden></p>
                 <p id="guest-wait-hint" class="helper-text" hidden>
                   Tap <strong>Ready Up</strong> — waiting for the host to start the race.
                 </p>
@@ -374,6 +376,7 @@
         <button type="button" id="btn-open-lan-qr" class="btn btn--ghost" hidden>Wi-Fi QR</button>
       </form>
       <span id="join-status" class="helper-text" role="status" hidden></span>
+      <p class="error-banner" data-network-warning role="alert" hidden></p>
       <div id="server-actions" hidden>
         <h2>Open Wi-Fi lobbies</h2>
         <ul id="room-list" class="room-list"></ul>

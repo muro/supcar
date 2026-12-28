@@ -174,6 +174,32 @@ describe('Guest driving and room recovery', () => {
     expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('browser'));
   });
 
+  it('distinguishes a working Wi-Fi route from a game channel that never opened', async () => {
+    const { cb, offer } = joiningByCode();
+    (await offer()).fail();
+    vi.advanceTimersByTime(1000);
+    const peer = await offer();
+    peer.iceConnectionState = 'connected';
+    peer.dispatchEvent(new Event('iceconnectionstatechange'));
+    peer.connectionState = 'failed';
+    peer.dispatchEvent(new Event('connectionstatechange'));
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('phones reached each other'));
+  });
+
+  it('recognizes a blocked Wi-Fi path when Chrome reports disconnected ICE before peer failure', async () => {
+    const { cb, offer } = joiningByCode();
+    for (let i = 0; i < 2; i++) {
+      const peer = await offer();
+      peer.iceConnectionState = 'disconnected';
+      peer.dispatchEvent(new Event('iceconnectionstatechange'));
+      expect(cb.onError).not.toHaveBeenCalled();
+      peer.connectionState = 'failed';
+      peer.dispatchEvent(new Event('connectionstatechange'));
+      vi.advanceTimersByTime(1000);
+    }
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('over Wi-Fi'));
+  });
+
   it('snaps a returning driver to the host position even when a bike is next to the wreck', () => {
     const { net, state, sockets } = client();
     const car = state.cars[0];

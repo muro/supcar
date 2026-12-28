@@ -39,6 +39,7 @@ export interface NetworkCallbacks {
   onState: (state: GameState, newEvents: GameEvent[]) => void;
   onError: (message: string) => void;
   onPeerCountChange: (count: number) => void;
+  onJoiningChange?: (count: number) => void;
   onPairingStatus: (message: string, alert?: string) => void;
   onPhoneCode: (code: string | null, problem?: string) => void;
 }
@@ -175,6 +176,7 @@ export class NetworkClient {
         this.callbacks.onState(state, newEvents);
       },
       onPeerCountChange: (count) => this.callbacks.onPeerCountChange(count),
+      onJoiningChange: this.callbacks.onJoiningChange,
     });
 
     this.playerId = this.phoneHost.hostPlayerId;
@@ -297,8 +299,9 @@ export class NetworkClient {
         this.leaveSession();
         if (joined) return this.callbacks.onError('Lost the host connection. Keep both phones on the same Wi-Fi and rejoin from the lobby.');
         const problems = {
-          wifi: 'The phones could not reach each other over Wi-Fi. Check local network access and try a non-guest Wi-Fi network.',
-          setup: 'The browser could not finish setting up the connection. Open SUPCAR directly in Chrome or Safari and try again.',
+          wifi: 'The phones could not reach each other over Wi-Fi. Check Local network access on both phones. Try connecting both to a third phone’s hotspot.',
+          setup: 'The browser could not confirm a direct Wi-Fi connection. Check local network access on both phones and try with mobile data off.',
+          handshake: 'The phones reached each other, but the game channel could not open. Try a different browser on one phone or use a local Wi-Fi server.',
           channel: 'The game connection closed before the player list arrived. Ask the host to keep the lobby open and check for a free seat.',
         };
         this.callbacks.onError(problems[reason]);
@@ -329,6 +332,7 @@ export class NetworkClient {
     this.clearRace();
     this.mode = 'ws';
     this.callbacks.onPeerCountChange(0);
+    this.callbacks.onJoiningChange?.(0);
   }
 
   private endRecovery(): void {

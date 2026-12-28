@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { guestPairing, hostPairing } from './pairing.js';
+import { guestPairing, hostPairing, watchLocalNetworkAccess } from './pairing.js';
 import { iceConfig } from './ice.js';
 import { packSdpSignal, unpackSdpSignal, PhoneGuestPeer, type PhoneHostEngine } from './p2p.js';
 
@@ -9,6 +9,26 @@ describe('Wi-Fi-only phone pairing', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('warns only about a denied local permission and removes the warning after a change', async () => {
+    const access = Object.assign(new EventTarget(), { state: 'denied' });
+    const query = vi.fn().mockRejectedValueOnce(new TypeError('unsupported')).mockResolvedValue(access);
+    vi.stubGlobal('navigator', { permissions: { query } });
+    const update = vi.fn();
+    await watchLocalNetworkAccess(update);
+    expect(query).toHaveBeenLastCalledWith({ name: 'local-network-access' });
+    expect(update).toHaveBeenCalledExactlyOnceWith(true);
+    access.state = 'granted';
+    access.dispatchEvent(new Event('change'));
+    expect(update).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps pairing available when the browser cannot report permissions', async () => {
+    vi.stubGlobal('navigator', { permissions: { query: vi.fn().mockRejectedValue(new TypeError('unsupported')) } });
+    const update = vi.fn();
+    await watchLocalNetworkAccess(update);
+    expect(update).not.toHaveBeenCalled();
   });
 
   function startGuest(connected: boolean) {
@@ -21,14 +41,53 @@ describe('Wi-Fi-only phone pairing', () => {
       onmessage: null as null | ((event: { data: string }) => Promise<void>),
       close: vi.fn(), send: vi.fn(), readyState: 1,
     };
-    vi.stubGlobal('WebSocket', class { constructor() { return socket; } });
+    vi.stubGlobal('WebSocket', class { static OPEN = 1; constructor() { return socket; } });
     const onError = vi.fn();
     const status = vi.fn();
     const answer = vi.fn().mockResolvedValue('SC1.answer');
     const guest = { connected, acceptInviteAndCreateAnswer: answer } as unknown as PhoneGuestPeer;
     const stop = guestPairing('ABCDEF', guest, onError, status);
-    return { socket, onError, stop, status, answer };
+    return { socket, onError, stop, status, answer, guest };
   }
+
+  it('lets the local connection finish if the lobby code closes after the reply', async () => {
+    const { socket, guest, onError, stop } = startGuest(false);
+    await socket.onmessage!({ data: JSON.stringify({ type: 'offer', signal: 'SC1.offer' }) });
+    expect(socket.send).toHaveBeenCalledOnce();
+    socket.onclose!({ code: 4001 });
+    vi.advanceTimersByTime(2500);
+    expect(onError).not.toHaveBeenCalled();
+    Object.assign(guest, { connected: true });
+    vi.advanceTimersByTime(10000);
+    stop();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting for an answered invite after the code disconnects', async () => {
+    const { socket, onError } = startGuest(false);
+    await socket.onmessage!({ data: JSON.stringify({ type: 'offer', signal: 'SC1.offer' }) });
+    socket.onclose!({ code: 4001 });
+    vi.advanceTimersByTime(8000);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('lobby code disconnected'));
+    vi.advanceTimersByTime(35000);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('preserves only answered invites briefly when the host loses its code connection', async () => {
+    const { socket, stop: stopGuest } = startGuest(false);
+    stopGuest();
+    const host = { createInviteCode: vi.fn().mockResolvedValue('SC1.offer'), acceptAnswerCode: vi.fn(), cancelInvite: vi.fn() };
+    const stop = hostPairing(host as unknown as PhoneHostEngine, vi.fn(), vi.fn());
+    const receive = (msg: object) => socket.onmessage!({ data: JSON.stringify(msg) });
+    await receive({ type: 'join', id: 'first' });
+    await receive({ type: 'join', id: 'second' });
+    await receive({ type: 'answer', id: 'second', signal: 'SC1.answer' });
+    socket.onclose!({ code: 1006 });
+    expect(host.cancelInvite).toHaveBeenCalledExactlyOnceWith('first');
+    vi.advanceTimersByTime(8000);
+    expect(host.cancelInvite).toHaveBeenLastCalledWith('second');
+    stop();
+  });
 
   it('keeps an open game channel while the first roster is in flight and the host starts', () => {
     const { socket, onError, stop } = startGuest(true);
@@ -48,7 +107,7 @@ describe('Wi-Fi-only phone pairing', () => {
   });
 
   it.each([
-    [4000, 'invalid'], [4001, 'started the race'], [4002, 'expired'],
+    [4000, 'invalid'], [4001, 'host’s lobby code'], [4002, 'expired'],
     [4003, 'full'], [4004, 'relay'], [1006, 'internet access'],
   ] as const)('explains pairing failure %i once', (code, text) => {
     const { socket, onError } = startGuest(false);

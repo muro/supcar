@@ -23,6 +23,7 @@ export interface CompactSignalPayload {
   u: string; // ice-ufrag
   p: string; // ice-pwd
   f: string; // base64url of 32-byte sha-256 fingerprint
+  passive?: true; // Some browsers let the offerer initiate the secure connection.
   c: string[]; // SC1 has address:port. SC2 prefixes the ICE type.
   extra?: string[]; // Earlier SC1 readers reject more than three entries in c.
 }
@@ -110,6 +111,7 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
     u: uMatch[1].trim(),
     p: pMatch[1].trim(),
     f: hexFingerprintToB64(fMatch[1]),
+    passive: type === 'answer' && /^a=setup:passive\s*$/m.test(sdp) ? true : undefined,
     c: online ? [...candidates] : [],
   };
 
@@ -147,13 +149,14 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
       typeof payload.u !== 'string' || !credential.test(payload.u) ||
       typeof payload.p !== 'string' || !credential.test(payload.p) ||
       typeof payload.f !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.f) ||
+      (payload.passive !== undefined && (payload.passive !== true || payload.t !== 'a')) ||
       !Array.isArray(payload.c) || payload.c.length > (online ? 16 : LEGACY_ADDRESSES) ||
       (payload.extra !== undefined && (online || !Array.isArray(payload.extra)))) {
     throw new Error('Invalid pairing data.');
   }
 
   const fp = b64ToHexFingerprint(payload.f);
-  const setup = payload.t === 'o' ? 'actpass' : 'active';
+  const setup = payload.t === 'o' ? 'actpass' : payload.passive ? 'passive' : 'active';
   const candLines = payload.c.concat(payload.extra ?? []).map((entry, idx) => {
     if (typeof entry !== 'string') throw new Error('Invalid candidate.');
     const kind = online ? entry.split(' ', 1)[0] : 'host';
@@ -245,6 +248,7 @@ export class PhoneHostEngine extends HostedRace {
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private peerCounter = 0;
   private onPeerCountChange?: (count: number) => void;
+  private onJoiningChange?: (count: number) => void;
 
   constructor(opts: {
     hostName: string;
@@ -254,9 +258,11 @@ export class PhoneHostEngine extends HostedRace {
     config: RoomConfig;
     onLocalUpdate: (state: GameState, newEvents: GameEvent[]) => void;
     onPeerCountChange?: (count: number) => void;
+    onJoiningChange?: (count: number) => void;
   }) {
     super('WIFI', 'phone_host', opts.config, opts.onLocalUpdate);
     this.onPeerCountChange = opts.onPeerCountChange;
+    this.onJoiningChange = opts.onJoiningChange;
     this.addDriver(this.hostPlayerId, {
       name: opts.hostName.trim() || 'HOST', color: opts.hostColor,
       carClass: opts.hostClass, cosmetics: opts.hostCosmetics,
@@ -265,6 +271,13 @@ export class PhoneHostEngine extends HostedRace {
 
   get connectedPeerCount(): number {
     return this.peers.size;
+  }
+
+  private reportJoining() {
+    // Displaying an unused offline QR does not mean a phone is joining.
+    const offers = this.pending.size - Number(this.pending.has('qr'));
+    const guestsOnGrid = this.humanCount - 1;
+    this.onJoiningChange?.(offers + this.peers.size - guestsOnGrid);
   }
 
   override startMatch(): boolean {
@@ -307,6 +320,7 @@ export class PhoneHostEngine extends HostedRace {
     dc.binaryType = 'arraybuffer';
     const slot: HostPeerSlot = { peerId, pc, dc, connected: false };
     this.pending.set(key, slot);
+    this.reportJoining();
 
     dc.addEventListener('open', () => {
       if (this.pending.get(key) !== slot) return;
@@ -318,6 +332,7 @@ export class PhoneHostEngine extends HostedRace {
       this.pending.delete(key);
       slot.connected = true;
       this.peers.set(peerId, slot);
+      this.reportJoining();
       online?.onOpen?.(pc);
       this.onPeerCountChange?.(this.connectedPeerCount);
       dc.send(JSON.stringify({ type: 'welcome', playerId: peerId } satisfies ServerMessage));
@@ -336,10 +351,14 @@ export class PhoneHostEngine extends HostedRace {
     });
 
     const cleanup = () => {
-      if (this.pending.get(key) === slot) this.pending.delete(key);
+      if (this.pending.get(key) === slot) {
+        this.pending.delete(key);
+        this.reportJoining();
+      }
       if (!this.peers.delete(peerId)) return;
       slot.connected = false;
       this.removeHuman(peerId);
+      this.reportJoining();
       this.onPeerCountChange?.(this.connectedPeerCount);
     };
     dc.addEventListener('close', cleanup);
@@ -364,8 +383,10 @@ export class PhoneHostEngine extends HostedRace {
 
   cancelInvite(key = 'qr'): void {
     const slot = this.pending.get(key);
+    if (!slot) return;
     this.pending.delete(key);
-    slot?.pc.close();
+    slot.pc.close();
+    this.reportJoining();
   }
 
   /**
@@ -412,6 +433,7 @@ export class PhoneHostEngine extends HostedRace {
         send: payload => sendRaceData(dc, payload),
       }, compact);
       if (!joined) return;
+      this.reportJoining();
       if (compact && msg.type === 'join_room' && msg.steeringChannel) this.openSteeringChannel(slot);
       this.broadcastState();
     } else if (msg.type === 'ping') {
@@ -422,7 +444,7 @@ export class PhoneHostEngine extends HostedRace {
   }
 }
 
-type PhoneFailure = 'wifi' | 'setup' | 'channel';
+type PhoneFailure = 'wifi' | 'setup' | 'handshake' | 'channel';
 
 /**
  * Step 2 (Guest Phone): Accepts Host Phone's invite code, returns a short Answer code
@@ -455,9 +477,16 @@ export class PhoneGuestPeer {
   private connect(online?: OnlineInvite) {
     this.close();
     const pc = this.pc = new RTCPeerConnection(iceConfig(online));
+    let reachedHost = false;
     const connectionLost = () => {
       if (this.pc !== pc) return;
-      this.onClose(pc.iceConnectionState === 'failed' ? 'wifi' : this.dc ? 'channel' : 'setup');
+      const transport = pc.sctp?.transport;
+      // Chrome can report a failed peer while ICE still says "disconnected".
+      // An ICE disconnect alone is temporary and never calls connectionLost.
+      if (pc.iceConnectionState === 'failed' || transport?.iceTransport?.state === 'failed' ||
+          (!reachedHost && pc.iceConnectionState === 'disconnected')) return this.onClose('wifi');
+      if (this.dc) return this.onClose('channel');
+      this.onClose(reachedHost || transport?.state === 'failed' ? 'handshake' : 'setup');
     };
     pc.addEventListener('datachannel', (ev) => {
       if (this.pc !== pc) return;
@@ -493,6 +522,7 @@ export class PhoneGuestPeer {
     });
 
     const checkConnection = () => {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') reachedHost = true;
       // During the first online attempt the host can still offer a relay.
       if (this.pc !== pc || (online && !online.relay && !this.dc)) return;
       // A temporary disconnect can recover without restarting the join.

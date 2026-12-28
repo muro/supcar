@@ -5,6 +5,7 @@ import '@fontsource/barlow-condensed/latin-900-italic.css';
 import './styles.css';
 import './menu.css';
 import { INTERNET_PLAY } from '../../pairing/mode.js';
+import { watchLocalNetworkAccess } from './pairing.js';
 import { inviteUrl, PUBLIC_GAME, readInvite, roomParam } from './invites.js';
 import { ToyStudio } from './toybox/studio.js';
 import {
@@ -180,6 +181,16 @@ function bootstrap(): void {
   const phoneInvite = byId('phone-invite');
   const phoneAction = byId<HTMLButtonElement>('phone-code-action');
   const phoneInstructions = byId('phone-instructions');
+  if (window.isSecureContext) {
+    void watchLocalNetworkAccess(blocked => {
+      for (const warning of document.querySelectorAll<HTMLElement>('[data-network-warning]')) {
+        warning.hidden = !blocked;
+        warning.textContent = blocked
+          ? 'Local network access is blocked on this phone. Open this site’s permissions, allow Local network access, then rejoin.'
+          : '';
+      }
+    });
+  }
   const joinStatus = byId('join-status');
   const joinButton = byId<HTMLButtonElement>('btn-join-code');
   let phoneCode: string | null = '';
@@ -206,6 +217,9 @@ function bootstrap(): void {
   const rosterList = byId<HTMLUListElement>('roster-list');
   const btnLobbyInvite = byId<HTMLButtonElement>('btn-lobby-invite');
   const btnStartMatch = byId<HTMLButtonElement>('btn-start-match');
+  const joiningHint = byId('joining-hint');
+  let joiningPhones = 0;
+  let confirmStart = false;
 
   const hudRank = byId<HTMLElement>('hud-rank');
   const hudField = byId<HTMLElement>('hud-field');
@@ -768,6 +782,12 @@ function bootstrap(): void {
       showError(message);
       p2pStatus.textContent = message;
     },
+    onJoiningChange: count => {
+      if (count === joiningPhones) return;
+      joiningPhones = count;
+      confirmStart = false;
+      updateStartButton();
+    },
     onPeerCountChange: (count) => {
       if (net.mode === 'phone_host') {
         if (count >= MAX_PLAYERS - 1 && p2pDialog.open) p2pDialog.close();
@@ -1046,8 +1066,7 @@ function bootstrap(): void {
       btnToggleReady.classList.toggle('btn--ready', amReady);
       btnToggleReady.classList.toggle('btn--secondary', !amReady);
       readySummary.textContent = `${readyHumans}/${humans.length} Ready`;
-      btnStartMatch.textContent =
-        humans.length > 1 ? `Start Race (${readyHumans}/${humans.length} Ready)` : 'Start Race';
+      updateStartButton();
 
       // Sync in-lobby car class buttons
       const activeClass = myCar?.carClass ?? selectedClass;
@@ -1536,7 +1555,24 @@ function bootstrap(): void {
     net.send({ type: 'update_config', botCount: Number(botCountRange.value) });
   });
 
+  function updateStartButton() {
+    joiningHint.hidden = !joiningPhones;
+    const phones = joiningPhones === 1 ? '1 phone' : joiningPhones + ' phones';
+    joiningHint.textContent = joiningPhones
+      ? phones + ' still joining. ' + (confirmStart ? 'Starting now will leave them out.' : 'Wait for the player list to update.')
+      : '';
+    const humans = net.latestState?.cars.filter(c => !c.isBot).length ?? 0;
+    btnStartMatch.textContent = confirmStart ? 'Start without ' + phones
+      : humans > 1 ? 'Start Race (' + readySummary.textContent + ')' : 'Start Race';
+  }
+
   btnStartMatch.addEventListener('click', () => {
+    if (joiningPhones && !confirmStart) {
+      confirmStart = true;
+      updateStartButton();
+      return;
+    }
+    confirmStart = false;
     sound.unlock();
     net.send({ type: 'start_match' });
   });

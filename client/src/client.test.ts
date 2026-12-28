@@ -239,6 +239,18 @@ describe('SUPCAR client systems', () => {
     ]) expect(() => unpackSdpSignal(pack(invalid))).toThrow();
   });
 
+  it('keeps the browser’s chosen connection role in a phone reply', () => {
+    for (const role of ['active', 'passive']) {
+      const sdp = [
+        'a=ice-ufrag:AbCd', 'a=ice-pwd:superSecretIcePassword1234',
+        'a=fingerprint:sha-256 ' + Array(32).fill('11').join(':'),
+        'a=setup:' + role,
+      ].join('\r\n');
+      const answer = unpackSdpSignal(packSdpSignal('answer', sdp));
+      expect(answer.sdp).toContain('a=setup:' + role);
+    }
+  });
+
   function phoneLobby() {
     const channels: EventTarget[] = [];
     const sent: (string | ArrayBuffer)[][] = [];
@@ -268,13 +280,34 @@ describe('SUPCAR client systems', () => {
       close = vi.fn();
     }
     vi.stubGlobal('RTCPeerConnection', Peer);
+    const joining = vi.fn();
     const host = new PhoneHostEngine({
       hostName: 'Host', hostColor: '#ff3b30',
       config: { mode: 'race', trackId: 'amiga_circuit', weather: 'clear', botCount: 0, isPublic: false },
-      onLocalUpdate: vi.fn(),
+      onLocalUpdate: vi.fn(), onJoiningChange: joining,
     });
-    return { host, channels, sent, peers };
+    return { host, channels, sent, peers, joining };
   }
+
+  it('shows a joining guest until they enter the grid, excluding unused offline codes', async () => {
+    const { host, channels, joining } = phoneLobby();
+    try {
+      await host.createInviteCode();
+      expect(joining).toHaveBeenLastCalledWith(0);
+      await host.createInviteCode('guest');
+      await host.createInviteCode('cancelled');
+      expect(joining).toHaveBeenLastCalledWith(2);
+      host.cancelInvite('cancelled');
+      channels[1].dispatchEvent(new Event('open'));
+      expect(joining).toHaveBeenLastCalledWith(1);
+      const data = JSON.stringify({ type: 'join_room', code: 'WIFI', name: 'Guest', color: '#ff3b30' });
+      channels[1].dispatchEvent(new MessageEvent('message', { data }));
+      expect(joining).toHaveBeenLastCalledWith(0);
+    } finally {
+      host.stop();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each(['qr', 'code'])('accepts the last player while a %s invite is unused, without admitting a seventh', async unused => {
     const { host, channels, sent, peers } = phoneLobby();
