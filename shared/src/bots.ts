@@ -280,16 +280,10 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
         }
       }
     }
-    // The plough can break a closed gate. Other trailing cars can follow
-    // once it opens. Stay on the service road until the merge is in sight.
     for (const lane of track.shortcuts) {
       const before = lane.entryDist - bot.splineDist;
       const committed = bot.shortcutId === lane.id;
-      if (!committed) {
-        if (!behind || before > lookAhead || before < -520) continue;
-        const open = state.props.some(p => p.shortcutId === lane.id && !p.active);
-        if (!open && bot.carClass !== 'heavy') continue;
-      }
+      if (!committed && (!behind || before > lookAhead || before < -520)) continue;
       const along = committed ? -before * lane.length / (lane.exitDist - lane.entryDist) : -before;
       const aim = along + Math.min(200, lookAhead);
       const goal = aim >= lane.length

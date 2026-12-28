@@ -757,7 +757,7 @@ describe('Pack racing', () => {
   it.each([
     ['amiga_circuit', 0.61, 4],
     ['drawbridge_gorge', 0.58, 6],
-  ] as const)('uses actual gate positions when respawning on %s', (id, fraction, next) => {
+  ] as const)('uses actual sector distances when respawning on %s', (id, fraction, next) => {
     const f = makeRaceState(id);
     const { p1, p2, track } = f;
     const target = (1 + fraction) * track.totalLength;
@@ -790,7 +790,7 @@ describe('Pack racing', () => {
     }
   });
 
-  it('respawns near the live pack with fresh nitro and a shield, without scoring skipped gates', () => {
+  it('respawns near the live pack with fresh nitro and a shield, without scoring skipped sectors', () => {
     const f = makeRaceState();
     const { p1, p2, state, track } = f;
     place(f, p2, 3270);
@@ -840,7 +840,7 @@ describe('Pack racing', () => {
     expect(p1.score).toBe(POINTS_CHECKPOINT + POINTS_CHECKPOINT_FIRST);
   });
 
-  it('counts a forward pass when the edge of the car clips the gate beside the shortcut', () => {
+  it('awards distance even on the far shoulder beside the shortcut', () => {
     const f = makeRaceState();
     const { p1, track } = f;
     const cp = track.checkpoints[3];
@@ -853,19 +853,13 @@ describe('Pack racing', () => {
     expect(p1.nextCheckpoint).toBe(4);
   });
 
-  it.each(['amiga_circuit', 'drawbridge_gorge'] as const)('advances the skipped gate once on an open %s cut', trackId => {
+  it.each(['amiga_circuit', 'drawbridge_gorge'] as const)('awards progress once on the %s service road', trackId => {
     const f = makeRaceState(trackId);
     const { track, p1, state } = f;
     const lane = track.shortcuts[0];
     const cp = track.checkpoints.find(c => c.splineDist > lane.entryDist && c.splineDist < lane.exitDist)!;
     p1.nextCheckpoint = cp.index;
     p1.totalCheckpoints = cp.index;
-    state.props.forEach(p => {
-      if (p.kind === 'shortcut_barrier') {
-        p.active = false;
-        p.respawnTimer = 15;
-      }
-    });
     place(f, p1, lane.entryDist);
     for (let i = 0; i < lane.points.length - 1; i++) {
       const a = lane.points[i];

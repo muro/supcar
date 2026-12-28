@@ -1,39 +1,16 @@
-import { BufferGeometry, Float32BufferAttribute } from 'three';
-import type { Planting } from '../scenery.js';
+import type { SceneryObject } from '../scenery.js';
+import { sceneryMesh } from './sceneryMesh.js';
+import { roadsideModel } from './roadside.js';
 
 type Point = [number, number, number];
 type UV = [number, number];
-const plain: UV = [-1, -1];
 const tau = 2 * Math.PI;
 
-// Each species is one shared mesh. Y is height, X and Z follow the road map.
-export function gardenModel(kind: Planting['kind']) {
-  const vertices: number[] = [], pigment: number[] = [], coords: number[] = [];
+export function gardenModel(kind: SceneryObject['kind']) {
+  const parts = sceneryMesh();
+  const { tri, finish, block } = parts;
   let seed = 73;
   const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
-  function tri(a: Point, b: Point, c: Point, color: number, u = plain, v = plain, w = plain) {
-    vertices.push(...a, ...b, ...c);
-    coords.push(...u, ...v, ...w);
-    for (let i = 0; i < 3; i++) pigment.push((color >> 16) / 255, (color >> 8 & 255) / 255, (color & 255) / 255);
-  }
-  function quad(a: Point, b: Point, c: Point, d: Point, color: number) {
-    tri(a, b, c, color);
-    tri(c, d, a, color);
-  }
-  // UVs refer to the original painted masonry and terracotta in the 540-unit plan.
-  function finish(a: Point, b: Point, c: Point, d: Point, u: UV, v: UV, w: UV, t: UV, tint = 0xffffff) {
-    tri(a, b, c, tint, u, v, w);
-    tri(c, d, a, tint, w, t, u);
-  }
-  function block(x: number, y: number, z: number, w: number, h: number, depth: number, color: number) {
-    const foot: Point[] = [[x,y,z], [x+w,y,z], [x+w,y,z+depth], [x,y,z+depth]];
-    const top = foot.map(([a,,b]): Point => [a,y+h,b]);
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
-      quad(foot[i], foot[j], top[j], top[i], color);
-    }
-    quad(top[0], top[1], top[2], top[3], color);
-  }
 
   function villa() {
     // Two intersecting wings, a hipped tile roof, raised ridge caps and flues.
@@ -65,6 +42,7 @@ export function gardenModel(kind: Planting['kind']) {
     }
     for (const x of [346, 395, 442]) {
       block(x - 12, 111, 368, 25, 4, 4, 0xe7ae79);
+      for (const dx of [-6, 1]) block(x + dx, 115, 368.1, 5, 24, 1, 'window');
       for (const dx of [-11, 7]) block(x + dx, 115, 368, 5, 25, 3, 0x1f5040);
     }
     // Flowering vines spilling over the entrance arches.
@@ -108,6 +86,17 @@ export function gardenModel(kind: Planting['kind']) {
     }
   }
 
+  function olive() {
+    block(-0.1, 0, -0.1, 0.2, 1.25, 0.2, 0x714430);
+    // Broad silvery crowns and a lower skirt of leaves between orchard rows.
+    for (const side of [-1, 1]) {
+      foliage(0, side < 0 ? 0xa5beab : 0xd0f4f4, (u, v) => {
+        const x = 2 * u - 1, z = 2 * v - 1;
+        return [x * 0.88 + side * 0.22, 1.62 + side * 0.2 - (x*x + z*z) * 0.52, z * 0.84];
+      });
+    }
+  }
+
   function evergreen() {
     const column = kind === 'cypress';
     const height = column ? 9 : 2.45;
@@ -147,11 +136,8 @@ export function gardenModel(kind: Planting['kind']) {
   if (kind === 'villa') villa();
   else if (kind === 'pine') umbrella();
   else if (kind === 'cypress' || kind === 'fir') evergreen();
-  else clump();
-  const g = new BufferGeometry();
-  g.setAttribute('position', new Float32BufferAttribute(vertices, 3));
-  g.setAttribute('pigment', new Float32BufferAttribute(pigment, 3));
-  g.setAttribute('uv', new Float32BufferAttribute(coords, 2));
-  g.computeVertexNormals();
-  return g;
+  else if (kind === 'olive') olive();
+  else if (kind === 'flowers' || kind === 'grass' || kind === 'fern') clump();
+  else roadsideModel(parts, kind);
+  return parts.build();
 }

@@ -122,7 +122,22 @@ export function drawSurroundings(c: Context, track: TrackDefinition, art: Art, v
 export function drawLandscape(c: Context, track: TrackDefinition, art: Art, live: boolean, snow: boolean) {
   const { worldWidth: right, worldHeight: bottom } = track;
   drawSurroundings(c, track, art, { left: 0, top: 0, right, bottom }, live, snow);
-  for (const plot of roadsidePlots(track)) drawRoadside(c, track, plot.x, plot.y, plot.angle);
+  for (const plot of roadsidePlots(track)) {
+    if (plot.kind === 'mill' || plot.kind === 'lodge') {
+      c.save();
+      c.translate(plot.x, plot.y);
+      c.rotate(plot.angle);
+      c.scale(plot.size, plot.size);
+      c.fillStyle = snow ? '#9eb3be' : '#392839';
+      c.shadowColor = '#190f2aad';
+      c.shadowBlur = 12;
+      c.fillRect(-65, -46, 130, 97);
+      c.fillStyle = paving(c, snow ? 'snow' : plot.kind === 'mill' ? 'concrete' : 'cobbles');
+      c.fillRect(-64, -45, 128, 95);
+      c.restore();
+    }
+    if (!live) drawRoadside(c, plot, snow);
+  }
 
   if (art.villa) {
     for (const [x, y, size] of villaPlots(track)) {
@@ -144,8 +159,21 @@ export function drawLandscape(c: Context, track: TrackDefinition, art: Art, live
         c.lineTo(84, 406);
         c.closePath();
         c.clip();
+      } else if (snow) {
+        // Let the snow show through the feathered edges of the painted garden.
+        c.globalAlpha = 0.65;
       }
       c.drawImage(art.villa, 0, 0, 540, 540);
+      if (snow) {
+        // Keep the masonry relief and the pool's outline under the frost.
+        if (live) {
+          c.fillStyle = '#e3eef7b8';
+          c.fillRect(0, 0, 540, 540);
+        }
+        c.fillStyle = paving(c, 'ice');
+        c.globalAlpha = 0.73;
+        c.fillRect(106, 279, 102, 81);
+      }
       c.restore();
     }
   }
@@ -378,8 +406,8 @@ function lightCone(tail: boolean) {
     const t = i / 22;
     const fade = c.createLinearGradient(0, 0, 165 * (1.1 - t * 0.3), 0);
     fade.addColorStop(0, tail ? '#ff3e2166' : '#fffac48c');
-    fade.addColorStop(0.2, tail ? '#ff122a20' : '#ffb2392d');
-    fade.addColorStop(0.66, tail ? '#ff292908' : '#ff97280c');
+    fade.addColorStop(0.2, tail ? '#ff122a20' : '#ffe37e21');
+    fade.addColorStop(0.66, tail ? '#ff292908' : '#ffad5208');
     fade.addColorStop(1, 'transparent');
     c.fillStyle = fade;
     c.beginPath();
@@ -408,8 +436,10 @@ export function rallyLights() {
     ctx.rotate(car.angle);
     for (const side of bike ? [0] : [-1, 1]) {
       const y = side * 6.5;
-      if (night) ctx.drawImage(head, offset - 12, y - 64, 260, 128);
-      else ctx.drawImage(head, offset - 3, y - 13, 55, 26);
+      if (night) {
+        ctx.globalCompositeOperation = 'screen';
+        ctx.drawImage(head, offset - 12, y - 64, 260, 128);
+      } else ctx.drawImage(head, offset - 3, y - 13, 55, 26);
       ctx.scale(-1, 1);
       ctx.drawImage(tail, offset - 2, y - 6, 37, 12);
       ctx.scale(-1, 1);

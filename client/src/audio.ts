@@ -206,7 +206,6 @@ export class SoundEngine {
       case 'steam_puff':
         this.playNoiseAt(now, 0.26, 2800, 0.18 * atten, pan);
         break;
-      case 'barrier_break':
       case 'boss_plate_break':
         this.music.duck(0.28);
         this.playNoiseAt(now, 0.24, 520, 0.34 * atten, pan);

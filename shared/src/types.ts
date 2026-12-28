@@ -106,7 +106,7 @@ export const MAX_SURFACE_ZONES = 16;
 
 export const REPAIR_AMOUNT = 45;
 export const NITRO_PICKUP_AMOUNT = 70;
-export const PICKUP_RESPAWN_TIME = 8.5;
+export const PICKUP_RESPAWN_TIME = 4;
 export const WRECK_DROP_TTL = 16;
 
 export const FIELD_REPAIR_FULL_TIME = 5.0; // 5s from 0% to 100% hull when stopped in place
@@ -286,7 +286,7 @@ export interface GameModeMeta {
 export const GAME_MODES: Record<GameModeId, GameModeMeta> = {
   race: {
     id: 'race',
-    label: 'Checkpoint Brawl',
+    label: 'Rally Brawl',
     shortLabel: 'RACE',
     tagline: 'Hit damaged rivals to launch them. Tap nitro in midair to recover.',
     defaultTrack: 'amiga_circuit',
@@ -569,12 +569,11 @@ export interface HazardSwitchState {
   triggeredBy: string | null;
 }
 
-export type PropKind = 'fuel_barrel' | 'hydrant' | 'shortcut_barrier';
+export type PropKind = 'fuel_barrel' | 'hydrant';
 
 export interface PropState {
   id: number;
   kind: PropKind;
-  shortcutId?: number;
   x: number;
   y: number;
   angle: number;
@@ -681,7 +680,6 @@ export type GameEventType =
   | 'oil_ignite'
   | 'water_shock'
   | 'steam_puff'
-  | 'barrier_break'
   | 'train_horn'
   | 'drawbridge_alarm'
   | 'water_splash'

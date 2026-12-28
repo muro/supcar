@@ -1,6 +1,6 @@
 import { roadAlignment, type Station } from './alignment.js';
 import type { Material } from './surfaces.js';
-import { ActiveWeather, GAME_MODES, GameModeId, HazardSwitchKind, HazardSwitchState, PickupKind, PropKind, TrackId } from './types.js';
+import { ActiveWeather, GAME_MODES, GameModeId, HazardSwitchKind, HazardSwitchState, PropKind, TrackId } from './types.js';
 
 // Sumo needs a circular starting grid inside the voltage ring.
 export function trackForMode(mode: GameModeId, id?: TrackId): TrackId {
@@ -72,13 +72,6 @@ export interface JumpRampDef {
   launchScale: number;
 }
 
-export interface PickupPadDef {
-  id: number;
-  x: number;
-  y: number;
-  preferredPool: PickupKind[];
-}
-
 export interface DebrisSpawnDef {
   id: number;
   x: number;
@@ -89,7 +82,6 @@ export interface DebrisSpawnDef {
 export interface PropSpawnDef {
   id: number;
   kind: PropKind;
-  shortcutId?: number;
   x: number;
   y: number;
   angle: number;
@@ -164,7 +156,6 @@ export interface TrainCrossingDef {
 export interface TrainCrossingEval {
   phase: 'clear' | 'warning' | 'passing';
   warningProgress: number;
-  gateClosedRatio: number;
   trainCenterOffset: number;
   visible: boolean;
   headX: number;
@@ -275,7 +266,6 @@ export interface TrackDefinition {
   boostPads: BoostPadDef[];
   jumpRamps: JumpRampDef[];
   allRamps: JumpRampDef[];
-  pickupPads: PickupPadDef[];
   debrisSpawns: DebrisSpawnDef[];
   propSpawns: PropSpawnDef[];
   repairBays: RepairBayDef[];
@@ -333,23 +323,16 @@ export function evaluateTrainCrossing(def: TrainCrossingDef, time: number, trigg
 
   let phase: TrainCrossingEval['phase'] = 'clear';
   let warningProgress = 0;
-  let gateClosedRatio = 0;
-  // Keep rolling under the road bridge and off the map after the gates
-  // reopen. Only the level-crossing part of the pass can hit a car.
+  // Only the level-crossing part of the pass can hit a car.
   const trainCenterOffset = startOffset + (cycle - passStart) * travelSpan / (passEnd - passStart);
   let active = false;
 
   if (cycle < passStart) {
     phase = 'warning';
     warningProgress = cycle / Math.max(0.01, passStart);
-    gateClosedRatio = Math.min(1, Math.max(0, (warningProgress - 0.35) / 0.5));
   } else if (cycle < passEnd) {
     phase = 'passing';
     active = true;
-    gateClosedRatio = 1;
-  } else {
-    const after = cycle - passEnd;
-    gateClosedRatio = Math.max(0, 1 - after / 0.8);
   }
 
   const headOffset = trainCenterOffset + def.trainLength * 0.5;
@@ -361,7 +344,6 @@ export function evaluateTrainCrossing(def: TrainCrossingDef, time: number, trigg
   return {
     phase,
     warningProgress,
-    gateClosedRatio,
     trainCenterOffset,
     visible: def.y + headOffset >= def.startY - 900 && def.y + tailOffset <= def.endY + 900,
     headX: def.x + rx * headOffset,
@@ -821,18 +803,6 @@ export function advanceTrackDistance(
   return bestDist;
 }
 
-const DEFAULT_WEAPON_POOL: PickupKind[] = [
-  'track_missile',
-  'mine',
-  'orbit_missiles',
-  'caltrops',
-  'oil_slick',
-  'ripsaw',
-  'emp_pulse',
-  'repair',
-  'nitro',
-];
-
 function onDeck(rect: Vec2 & { angle: number; length: number; width: number }, x: number, y: number): boolean {
   const dx = x - rect.x, dy = y - rect.y;
   const cos = Math.cos(rect.angle), sin = Math.sin(rect.angle);
@@ -892,7 +862,6 @@ function buildTrack(opts: {
   sections?: RoadSection[];
   boostFractions: number[];
   rampFractions: number[];
-  pickupDefs: { frac: number; laneOffset: number; pool?: PickupKind[] }[];
   debrisDefs: { frac: number; laneOffset: number }[];
   propDefs?: { frac: number; laneOffset: number; kind: PropKind }[];
   repairBayDefs?: { frac: number; side: -1 | 1 }[];
@@ -929,7 +898,6 @@ function buildTrack(opts: {
     boostPads: [],
     jumpRamps: [],
     allRamps: [],
-    pickupPads: [],
     debrisSpawns: [],
     propSpawns: [],
     repairBays: [],
@@ -939,8 +907,8 @@ function buildTrack(opts: {
     theme: opts.theme,
   };
 
-  const gates = opts.checkpoints;
-  const fractions = typeof gates === 'number' ? Array.from({ length: gates }, (_, i) => i / gates) : gates;
+  const sectors = opts.checkpoints;
+  const fractions = typeof sectors === 'number' ? Array.from({ length: sectors }, (_, i) => i / sectors) : sectors;
   for (const [i, fraction] of fractions.entries()) {
     const dist = fraction * totalLength;
     const s = sampleSplineAtDistance(tempTrack, dist);
@@ -984,35 +952,6 @@ function buildTrack(opts: {
     };
   });
 
-  // Mario-Kart / Blur style opening weapon row right after the start line (instant action!)
-  const allPickups: PickupPadDef[] = [];
-  if (!opts.isArena) {
-    const rowS = sampleSplineAtDistance(tempTrack, 0.032 * totalLength);
-    const openingRow: { off: number; pool: PickupKind[] }[] = [
-      { off: -68, pool: ['ripsaw', 'track_missile', 'emp_pulse'] },
-      { off: 0, pool: ['oil_slick', 'caltrops', 'orbit_missiles'] },
-      { off: 68, pool: ['emp_pulse', 'ripsaw', 'nitro'] },
-    ];
-    for (const item of openingRow) {
-      allPickups.push({
-        id: allPickups.length + 1,
-        x: rowS.x + rowS.nx * item.off,
-        y: rowS.y + rowS.ny * item.off,
-        preferredPool: item.pool,
-      });
-    }
-  }
-  for (const p of opts.pickupDefs) {
-    const s = sampleSplineAtDistance(tempTrack, p.frac * totalLength);
-    allPickups.push({
-      id: allPickups.length + 1,
-      x: s.x + s.nx * p.laneOffset,
-      y: s.y + s.ny * p.laneOffset,
-      preferredPool: p.pool ?? DEFAULT_WEAPON_POOL,
-    });
-  }
-  tempTrack.pickupPads = allPickups;
-
   tempTrack.debrisSpawns = opts.debrisDefs.map((d, idx) => {
     const s = sampleSplineAtDistance(tempTrack, d.frac * totalLength);
     return {
@@ -1045,22 +984,6 @@ function buildTrack(opts: {
         points, lengths, length: lengths[lengths.length - 1],
         halfWidth: sc.halfWidth, label: sc.label, material: sc.material,
       });
-      const mid = points[16];
-      const ang = Math.atan2(points[17].y - points[15].y, points[17].x - points[15].x);
-      const nx = -Math.sin(ang);
-      const ny = Math.cos(ang);
-      for (const side of [-22, 22]) {
-        propSpawns.push({
-          id: propSpawns.length + 1,
-          kind: 'shortcut_barrier',
-          shortcutId: idx + 1,
-          x: mid.x + nx * side,
-          y: mid.y + ny * side,
-          angle: ang,
-          radius: 22,
-          hp: 45,
-        });
-      }
     });
   }
 
@@ -1072,8 +995,8 @@ function buildTrack(opts: {
       x: s.x + s.nx * p.laneOffset,
       y: s.y + s.ny * p.laneOffset,
       angle: Math.atan2(s.ty, s.tx),
-      radius: p.kind === 'shortcut_barrier' ? 24 : 18,
-      hp: p.kind === 'shortcut_barrier' ? 45 : 12,
+      radius: 18,
+      hp: 12,
     });
   }
 
@@ -1228,15 +1151,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
       halfWidth: 53, label: 'Mill haul road', material: 'gravel',
     }],
     repairBayDefs: [{ frac: 0.87, side: -1 }],
-    pickupDefs: [
-      { frac: 0.16, laneOffset: 38, pool: ['track_missile', 'ripsaw', 'emp_pulse', 'nitro'] },
-      { frac: 0.28, laneOffset: -30, pool: ['oil_slick', 'caltrops', 'mine'] },
-      { frac: 0.43, laneOffset: 0, pool: ['emp_pulse', 'ripsaw', 'orbit_missiles'] },
-      { frac: 0.55, laneOffset: -36, pool: ['nitro', 'repair', 'track_missile'] },
-      { frac: 0.69, laneOffset: 34, pool: ['emp_pulse', 'oil_slick', 'caltrops'] },
-      { frac: 0.81, laneOffset: -32, pool: ['repair', 'ripsaw', 'mine'] },
-      { frac: 0.93, laneOffset: 24, pool: ['nitro', 'orbit_missiles', 'track_missile'] },
-    ],
     debrisDefs: [{ frac: 0.27, laneOffset: 99 }, { frac: 0.65, laneOffset: -96 }, { frac: 0.79, laneOffset: 93 }],
     propDefs: [
       { frac: 0.18, laneOffset: -88, kind: 'fuel_barrel' },
@@ -1279,15 +1193,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
       halfWidth: 52, label: 'Quarry road', material: 'cobbles',
     }],
     repairBayDefs: [{ frac: 0.33, side: 1 }],
-    pickupDefs: [
-      { frac: 0.06, laneOffset: 38, pool: ['nitro', 'emp_pulse', 'ripsaw'] },
-      { frac: 0.21, laneOffset: -36 },
-      { frac: 0.33, laneOffset: 40, pool: ['oil_slick', 'caltrops', 'mine'] },
-      { frac: 0.44, laneOffset: 0, pool: ['emp_pulse', 'track_missile', 'orbit_missiles'] },
-      { frac: 0.60, laneOffset: -34, pool: ['emp_pulse', 'nitro', 'repair'] },
-      { frac: 0.75, laneOffset: 36 },
-      { frac: 0.89, laneOffset: -28, pool: ['nitro', 'ripsaw', 'track_missile'] },
-    ],
     debrisDefs: [{ frac: 0.19, laneOffset: -95 }, { frac: 0.39, laneOffset: 88 }, { frac: 0.72, laneOffset: -90 }],
     propDefs: [
       { frac: 0.22, laneOffset: 82, kind: 'hydrant' },
@@ -1324,15 +1229,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
     boostFractions: [0.09, 0.28, 0.598, 0.772], // Both junction exits and the two outer straights.
     rampFractions: [],
     repairBayDefs: [{ frac: 0.29, side: 1 }],
-    pickupDefs: [
-      { frac: 0.0, laneOffset: 0, pool: ['emp_pulse', 'ripsaw', 'orbit_missiles', 'oil_slick'] },
-      { frac: 0.12, laneOffset: -36 },
-      { frac: 0.24, laneOffset: 36, pool: ['caltrops', 'oil_slick', 'mine', 'nitro'] },
-      { frac: 0.38, laneOffset: -32 },
-      { frac: 0.643, laneOffset: -36 },
-      { frac: 0.74, laneOffset: 36, pool: ['ripsaw', 'track_missile', 'emp_pulse', 'nitro'] },
-      { frac: 0.88, laneOffset: -32, pool: ['repair', 'orbit_missiles', 'caltrops'] },
-    ],
     debrisDefs: [{ frac: 0.203, laneOffset: -96 }, { frac: 0.391, laneOffset: 97 }, { frac: 0.768, laneOffset: -95 }],
     propDefs: [
       { frac: 0.28, laneOffset: -84, kind: 'hydrant' },
@@ -1364,16 +1260,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
     checkpoints: 4,
     boostFractions: [0.125, 0.375, 0.625, 0.875],
     rampFractions: [0.0, 0.25, 0.5, 0.75],
-    pickupDefs: [
-      { frac: 0.06, laneOffset: -90 },
-      { frac: 0.19, laneOffset: 50, pool: ['emp_pulse', 'ripsaw', 'oil_slick', 'nitro'] },
-      { frac: 0.31, laneOffset: -90 },
-      { frac: 0.44, laneOffset: 50, pool: ['orbit_missiles', 'caltrops', 'mine', 'repair'] },
-      { frac: 0.56, laneOffset: -90 },
-      { frac: 0.69, laneOffset: 50, pool: ['track_missile', 'emp_pulse', 'nitro', 'ripsaw'] },
-      { frac: 0.81, laneOffset: -90 },
-      { frac: 0.94, laneOffset: 50, pool: ['repair', 'oil_slick', 'caltrops', 'orbit_missiles'] },
-    ],
     debrisDefs: [{ frac: 0.125, laneOffset: 340 }, { frac: 0.625, laneOffset: 340 }],
     propDefs: [
       { frac: 0.125, laneOffset: -140, kind: 'fuel_barrel' },
@@ -1412,16 +1298,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
     boostFractions: [0.115], // Beyond the slag pour. The other long straight carries the conveyor.
     rampFractions: [],
     repairBayDefs: [{ frac: 0.64, side: -1 }],
-    pickupDefs: [
-      { frac: 0.135, laneOffset: -28, pool: ['nitro', 'ripsaw', 'emp_pulse'] },
-      { frac: 0.24, laneOffset: 26 },
-      { frac: 0.33, laneOffset: -35 },
-      { frac: 0.48, laneOffset: 30, pool: ['repair', 'nitro'] },
-      { frac: 0.611, laneOffset: -28 },
-      { frac: 0.72, laneOffset: 32 },
-      { frac: 0.84, laneOffset: -34 },
-      { frac: 0.95, laneOffset: 30, pool: ['mine', 'track_missile', 'repair'] },
-    ],
     debrisDefs: [{ frac: 0.195, laneOffset: 85 }, { frac: 0.422, laneOffset: -81 }, { frac: 0.86, laneOffset: 85 }],
     propDefs: [
       { frac: 0.205, laneOffset: -58, kind: 'fuel_barrel' },
@@ -1456,12 +1332,6 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
     boostFractions: [0.314, 0.839], // Packed snow on the two long valley straights.
     rampFractions: [],
     repairBayDefs: [{ frac: 0.812, side: 1 }],
-    pickupDefs: [
-      { frac: 0.112, laneOffset: 32 }, { frac: 0.204, laneOffset: -20 },
-      { frac: 0.352, laneOffset: -32 }, { frac: 0.42, laneOffset: 30 },
-      { frac: 0.56, laneOffset: 24 }, { frac: 0.71, laneOffset: -20 },
-      { frac: 0.825, laneOffset: -26 }, { frac: 0.935, laneOffset: 18 },
-    ],
     debrisDefs: [{ frac: 0.145, laneOffset: -94 }, { frac: 0.474, laneOffset: 92 }, { frac: 0.793, laneOffset: -97 }],
     theme: {
       ground: '#91a9b5', groundAccent: '#cedfeb', shoulder: '#f5faf8', asphalt: '#b3c6d0',

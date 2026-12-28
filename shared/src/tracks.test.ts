@@ -112,7 +112,7 @@ describe('Course geometry', () => {
   });
 
   for (const track of TRACK_LIST.filter(t => t.shortcuts.length)) {
-    it(`${track.name} has a clear, shorter route that the plough can drive through its gate`, () => {
+    it(`${track.name} has an open shortcut accessible to ordinary cars`, () => {
       const lane = track.shortcuts[0];
       expect(lane.length).toBeLessThan(0.8 * (lane.exitDist - lane.entryDist));
       for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
@@ -135,14 +135,16 @@ describe('Course geometry', () => {
       state.phaseTimer = 160;
       const next = track.checkpoints.find(c => c.splineDist > lane.entryDist)!.index;
       const bot = movingCar(track, lane.entryDist - 310, 280);
-      Object.assign(bot, { isBot: true, carClass: 'heavy', nextCheckpoint: next, totalCheckpoints: next });
+      Object.assign(bot, { isBot: true, carClass: 'balanced', nextCheckpoint: next, totalCheckpoints: next });
       const leader = movingCar(track, lane.exitDist + 350, 0);
       leader.id = 'leader';
       state.cars = [bot, leader];
+      let tookShortcut = false;
       for (let i = 0; i < 9 / DT && bot.splineDist < lane.exitDist + 45; i++) {
         stepSimulation(state, new Map([[bot.id, computeBotInput(state, bot, DT)]]), ctx);
+        if (bot.shortcutId === lane.id) tookShortcut = true;
       }
-      expect(state.props.some(p => p.shortcutId === lane.id && !p.active)).toBe(true);
+      expect(tookShortcut).toBe(true);
       expect(bot.splineDist).toBeGreaterThan(lane.exitDist);
       expect(bot.nextCheckpoint).toBe(next + 1);
       expect(bot.stats.wallHits).toBe(0);

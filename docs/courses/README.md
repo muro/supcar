@@ -18,7 +18,7 @@ The start straight runs through a sawmill district. The track opens into a banke
 
 - **Pine Mill level crossing** carries freight from the north edge. The first crossing is at road height, with sleepers between the rails. The timber loading ramp on the right lets a car with enough speed jump the train.
 - **Kiln Road stone arch** carries the return road over the same line. Its cobbles get slippery in rain. Freight runs underneath and continues off the south edge.
-- **Mill haul road** is a narrow gravel road for timber trucks. Branch right after the banked turn and rejoin before the arch. It cuts about 44% off the distance between those two points and misses the pickups on the outside loop.
+- **Mill haul road** is a narrow gravel road for timber trucks. Branch right after the banked turn and rejoin before the arch. It cuts about 44% off the distance between those two points and skips any cases on the outside loop.
 
 ## Drawbridge Gorge
 
@@ -30,7 +30,7 @@ The Porto runs from the south edge, past the villas and exposed rock, and out th
 
 ![The shallow stone bed and depth poles at Shepherd’s Ford](ford.jpg)
 
-Both service roads have breakable gates. Shoot a gate or carry enough speed to ram it. The heavy truck can plough through. Drive the branch forward to earn the bypassed checkpoint. The percentages compare the two paths between the fork and the merge, so they describe distance saved on that section only.
+Both service roads are open to every vehicle from the start. Drive the branch forward for the same sector credit as the main route. The percentages compare the two paths between the fork and the merge, so they describe distance saved on that section only.
 
 ## Orchard Crossroads
 

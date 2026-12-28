@@ -4,7 +4,7 @@ import {
   Scene, ShadowMaterial, SRGBColorSpace, TextureLoader, Vector3, WebGLRenderer,
 } from 'three';
 import type { CarClassId, CarState, TrackDefinition } from '@supcar/shared';
-import { Landscape } from './landscape.js';
+import { Landscape, type LandscapeFrame } from './landscape.js';
 import type { cameraBounds } from '../camera.js';
 import { assemble, paintModel, props, vehicles } from './models.js';
 
@@ -205,7 +205,8 @@ export class ToyStudio {
   get available() { return !this.lost; }
 
   drawLandscape(ctx: CanvasRenderingContext2D, track: TrackDefinition, bounds: ReturnType<typeof cameraBounds>,
-                branches: HTMLImageElement, garden: HTMLCanvasElement | undefined, seconds: number, rain: number, snow: boolean, width: number, height: number) {
+                frame: LandscapeFrame) {
+    const { width, height } = ctx.canvas;
     if (this.lost) return;
     // Reserve enough room for both passes. Keep the buffer dimensions constant
     // between scenery and cars so the driver doesn't reallocate on every frame.
@@ -219,7 +220,7 @@ export class ToyStudio {
       this.lastView = 'race';
     }
     this.gl.setViewport(0, 0, w, h);
-    this.landscape.draw(this.gl, track, bounds, branches, garden, seconds, rain, snow);
+    this.landscape.draw(this.gl, track, bounds, frame);
     ctx.drawImage(this.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
   }
 

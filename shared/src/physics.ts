@@ -1,3 +1,4 @@
+import { PICKUP_INTERVAL, pickupCount, pickupSpot } from './pickups.js';
 import { initialWeather, isWeather, snowCover, SURFACES } from './surfaces.js';
 import {
   ActiveWeather,
@@ -238,17 +239,59 @@ export function pickWeightedKind(ctx: SimContext, pool: PickupKind[]): PickupKin
   return pool[0];
 }
 
-export function createInitialPickups(ctx: SimContext, track: TrackDefinition): PickupState[] {
-  return track.pickupPads.map((pad) => ({
-    id: ctx.nextEntityId++,
-    x: pad.x,
-    y: pad.y,
-    kind: pickWeightedKind(ctx, pad.preferredPool),
-    active: true,
-    respawnTimer: 0,
-    temporary: false,
-    ttl: 0,
-  }));
+const pickupPool: PickupKind[] = [
+  'track_missile', 'mine', 'orbit_missiles', 'caltrops', 'oil_slick', 'ripsaw', 'emp_pulse', 'repair', 'nitro',
+];
+const supplies: PickupKind[] = ['repair', 'nitro'];
+
+export function createInitialPickups(
+  ctx: SimContext, track: TrackDefinition, mode: GameState['config']['mode'] = 'race',
+): PickupState[] {
+  const pickups: PickupState[] = [];
+  const count = pickupCount(track);
+  for (let i = 0; i < count; i++) {
+    const spot = pickupSpot(track, () => nextRand(ctx), pickups);
+    if (!spot) continue;
+    pickups.push({
+      id: ctx.nextEntityId++, ...spot, kind: pickWeightedKind(ctx, mode === 'bomb_tag' ? supplies : pickupPool),
+      active: true, temporary: false, respawnTimer: 0, ttl: (count - i) * PICKUP_INTERVAL,
+    });
+  }
+  return pickups;
+}
+
+// Untouched items rotate one at a time. If a driver is approaching, let
+// them reach the item before moving it. Collected items return elsewhere.
+function refreshPickup(state: GameState, ctx: SimContext, track: TrackDefinition, p: PickupState, elapsed: number) {
+  const center = track.arenaCenter;
+  if (center && Math.hypot(p.x - center.x, p.y - center.y) > state.arenaRadius - 24 && p.active) {
+    p.active = false;
+    p.respawnTimer = 0;
+  }
+  if (p.active) {
+    p.ttl -= elapsed;
+    if (p.ttl > 0) return;
+    if (state.cars.some(c => c.alive && Math.hypot(c.x - p.x, c.y - p.y) < (center ? 105 : 420))) {
+      p.ttl = 1;
+      return;
+    }
+  } else {
+    p.respawnTimer -= elapsed;
+    if (p.respawnTimer > 0) return;
+  }
+
+  const spot = pickupSpot(track, () => nextRand(ctx), state.pickups, state, p);
+  if (!spot) {
+    if (p.active) p.ttl = 1;
+    else p.respawnTimer = 0.5;
+    return;
+  }
+  p.x = spot.x;
+  p.y = spot.y;
+  p.kind = pickWeightedKind(ctx, state.config.mode === 'bomb_tag' ? supplies : pickupPool);
+  p.active = true;
+  p.respawnTimer = 0;
+  p.ttl = pickupCount(track) * PICKUP_INTERVAL;
 }
 
 export function createInitialDebris(ctx: SimContext, track: TrackDefinition): DebrisState[] {
@@ -269,7 +312,6 @@ export function createInitialProps(ctx: SimContext, track: TrackDefinition): Pro
   return track.propSpawns.map((p) => ({
     id: ctx.nextEntityId++,
     kind: p.kind,
-    shortcutId: p.shortcutId,
     x: p.x,
     y: p.y,
     angle: p.angle,
@@ -480,7 +522,7 @@ export function createInitialGameState(
     hazardSwitches: createHazardSwitches(track),
     props: createInitialProps(ctx, track),
     supplyDrops: [],
-    pickups: createInitialPickups(ctx, track),
+    pickups: createInitialPickups(ctx, track, safeConfig.mode),
     debris: createInitialDebris(ctx, track),
     boss: null,
     crown: null,
@@ -541,7 +583,7 @@ function resetGrid(
   state.surfaceZones = [];
   state.hazardSwitches = createHazardSwitches(track);
   state.supplyDrops = [];
-  state.pickups = createInitialPickups(ctx, track);
+  state.pickups = createInitialPickups(ctx, track, state.config.mode);
   state.debris = createInitialDebris(ctx, track);
   state.props = createInitialProps(ctx, track);
   state.checkpointFirstLapClaimed = {};
@@ -1097,7 +1139,7 @@ function placeBehindPack(state: GameState, car: CarState, track: TrackDefinition
       car.angle = Math.atan2(s.ty, s.tx);
       car.splineDist = s.dist;
       car.raceProgress = target + offset;
-      // Skip gates behind the spawn without awarding points or letting a car reclaim old gates.
+      // Skip sectors behind the spawn without awarding points twice.
       const count = track.checkpoints.length;
       const completed = Math.floor(car.raceProgress / track.totalLength);
       const station = car.raceProgress - completed * track.totalLength;
@@ -1379,7 +1421,7 @@ function damageProp(
   if (prop.hp > 0) return;
 
   prop.active = false;
-  prop.respawnTimer = prop.kind === 'shortcut_barrier' ? 15 : 18;
+  prop.respawnTimer = 18;
 
   if (prop.kind === 'fuel_barrel') {
     detonateArea(state, ctx, prop.x, prop.y, 108, 34, 290, attackerId ?? 'hazard');
@@ -1395,11 +1437,6 @@ function damageProp(
   } else if (prop.kind === 'hydrant') {
     pushEvent(state, ctx, 'water_splash', prop.x, prop.y, { label: 'FLOODED!' });
     spawnSurfaceZone(state, ctx, 'water', prop.x, prop.y, WATER_RADIUS, WATER_TTL, attackerId);
-  } else if (prop.kind === 'shortcut_barrier') {
-    pushEvent(state, ctx, 'barrier_break', prop.x, prop.y, {
-      actorId: attackerId ?? undefined,
-      label: 'SHORTCUT OPEN!',
-    });
   }
 }
 
@@ -2306,43 +2343,36 @@ function stepCrownMode(state: GameState, ctx: SimContext, track: TrackDefinition
   }
 }
 
-function stepCheckpoints(state: GameState, ctx: SimContext, car: CarState, track: TrackDefinition): void {
-  const cut = car.shortcutId !== null ? queryShortcutLane(track.shortcuts, car.x, car.y) : null;
-  // A cut only counts after passing its barricade in the direction of the exit.
-  const gates = cut && state.props.filter(p => p.shortcutId === cut.lane.id);
-  const tookCut = cut && gates && cut.fraction >= 0.8 && car.vx * cut.tx + car.vy * cut.ty > 0 &&
-    (gates.length === 0 || gates.some(p => !p.active));
-  for (let i = 0; i < track.checkpoints.length; i++) {
-    const cp = track.checkpoints[car.nextCheckpoint];
-    const skipped = tookCut && cp.splineDist > cut.lane.entryDist && cp.splineDist < cut.lane.exitDist;
-    const forward = car.vx * cp.tx + car.vy * cp.ty > -40;
-    const touching = Math.hypot(car.x - cp.x, car.y - cp.y) <= cp.halfWidth + CAR_CLASSES[car.carClass].radius;
-    if (!skipped && !(forward && touching)) break;
+function stepCheckpoints(state: GameState, ctx: SimContext, car: CarState, track: TrackDefinition, before: number): void {
+  // Progress already follows each service road through to its merge. Award
+  // distance in order regardless of the lane, including the shoulders.
+  const cp = track.checkpoints[car.nextCheckpoint];
+  const lapStart = Math.floor(car.totalCheckpoints / track.checkpoints.length) * track.totalLength;
+  const target = lapStart + cp.splineDist;
+  if (before > target || car.raceProgress < target || car.raceProgress <= before) return;
 
-    const completedLap = cp.index === 0 && car.totalCheckpoints > 0;
-    car.totalCheckpoints++;
-    car.nextCheckpoint = (cp.index + 1) % track.checkpoints.length;
-    if (state.config.mode === 'race') {
-      const claimKey = `${car.lap}:${cp.index}`;
-      const isFirst = !state.checkpointFirstLapClaimed[claimKey];
-      state.checkpointFirstLapClaimed[claimKey] = true;
-      const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
-      car.score += pts;
-      car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
-      pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
-        actorId: car.id, value: pts, label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
+  const completedLap = cp.index === 0 && car.totalCheckpoints > 0;
+  car.totalCheckpoints++;
+  car.nextCheckpoint = (cp.index + 1) % track.checkpoints.length;
+  if (state.config.mode === 'race') {
+    const claimKey = `${car.lap}:${cp.index}`;
+    const isFirst = !state.checkpointFirstLapClaimed[claimKey];
+    state.checkpointFirstLapClaimed[claimKey] = true;
+    const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
+    car.score += pts;
+    car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
+    pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
+      actorId: car.id, value: pts, label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
+    });
+    if (completedLap) {
+      car.score += POINTS_LAP;
+      pushEvent(state, ctx, 'lap', car.x, car.y, {
+        actorId: car.id, value: POINTS_LAP, label: `LAP ${car.lap + 1} +${POINTS_LAP}`,
       });
-      if (completedLap) {
-        car.score += POINTS_LAP;
-        pushEvent(state, ctx, 'lap', car.x, car.y, {
-          actorId: car.id, value: POINTS_LAP, label: `LAP ${car.lap + 1} +${POINTS_LAP}`,
-        });
-        pushFeed(state, ctx, `${car.name} finished Lap ${car.lap} (+${POINTS_LAP})`, car.color);
-      }
+      pushFeed(state, ctx, `${car.name} finished Lap ${car.lap} (+${POINTS_LAP})`, car.color);
     }
-    if (completedLap) car.lap++;
-    if (!skipped) break;
   }
+  if (completedLap) car.lap++;
 }
 
 function tryDemo(state: GameState, ctx: SimContext, attacker: CarState, victim: CarState, nx: number, ny: number): boolean {
@@ -2664,6 +2694,7 @@ export function stepSimulation(
     }
 
     // In Sumo mode, pass arena without outer wall clamp so cars can get knocked out of the ring!
+    const progressBeforeMove = car.raceProgress;
     const prevZ = car.z;
     const { hitWallSpeed, hitBoostPad, hitRamp } = stepSingleCarMovement(
       car, input, track, dt, state.weather, state.surfaceZones, state.config.mode
@@ -2797,7 +2828,7 @@ export function stepSimulation(
       car.repairing = false;
     }
 
-    if (raceMode) stepCheckpoints(state, ctx, car, track);
+    if (raceMode) stepCheckpoints(state, ctx, car, track, progressBeforeMove);
 
     // Slasher Bike automatic side bat/machete cleave!
     if (spec.sideMelee && !car.supersonic && car.meleeCooldown <= 0 && car.z <= 20) {
@@ -3117,7 +3148,7 @@ export function stepSimulation(
     }
   }
 
-  // 2c. Destructible Props (Fuel Barrels, Hydrants, Shortcut Barriers!)
+  // 2c. Fuel barrels and hydrants
   for (const prop of state.props) {
     if (!prop.active) {
       prop.respawnTimer -= dt;
@@ -3135,26 +3166,8 @@ export function stepSimulation(
       const dy = car.y - prop.y;
       const dist = Math.hypot(dx, dy);
       const minD = prop.radius + spec.radius;
-      if (dist < minD && dist > 0.01) {
-        const nx = dx / dist;
-        const ny = dy / dist;
-        if (prop.kind === 'shortcut_barrier') {
-          const ramPower = (car.speed * spec.mass * (car.boosting ? 1.5 : 1.0)) / 5.5;
-          if (spec.boostPlow || ramPower >= prop.hp) {
-            damageProp(state, ctx, prop, 999, car.id);
-            car.vx *= 0.86;
-            car.vy *= 0.86;
-          } else {
-            car.x = prop.x + nx * (minD + 2);
-            car.y = prop.y + ny * (minD + 2);
-            car.vx = nx * 120;
-            car.vy = ny * 120;
-            damageProp(state, ctx, prop, Math.max(18, ramPower), car.id);
-          }
-        } else {
-          // Barrels & Hydrants smash immediately on car ram!
-          damageProp(state, ctx, prop, 999, car.id);
-        }
+      if (dist < minD) {
+        damageProp(state, ctx, prop, 999, car.id);
         break;
       }
     }
@@ -3470,7 +3483,7 @@ export function stepSimulation(
     if (triggered) state.mines.splice(i, 1);
   }
 
-  // 6. Pickups (fixed pads + wreck drops; 2x faster respawn during Overdrive!)
+  // 6. Rotating pickups and short-lived loot from wrecks and supply drops.
   const respawnRate = state.overdriveActive ? 2.0 : 1.0;
   for (let i = state.pickups.length - 1; i >= 0; i--) {
     const p = state.pickups[i];
@@ -3480,19 +3493,8 @@ export function stepSimulation(
         state.pickups.splice(i, 1);
         continue;
       }
-    } else if (!p.active) {
-      p.respawnTimer -= dt * respawnRate;
-      if (p.respawnTimer <= 0) {
-        p.active = true;
-        const padDef = track.pickupPads[i];
-        p.kind = pickWeightedKind(
-          ctx,
-          padDef
-            ? padDef.preferredPool
-            : ['track_missile', 'mine', 'orbit_missiles', 'caltrops', 'oil_slick', 'ripsaw', 'emp_pulse', 'repair', 'nitro']
-        );
-      }
-      continue;
+    } else {
+      refreshPickup(state, ctx, track, p, dt * respawnRate);
     }
     if (!p.active) continue;
 

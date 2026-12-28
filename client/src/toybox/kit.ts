@@ -7,12 +7,12 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 
 const finishes = {
   // sRGB, roughness, metalness
-  paint:  ['#e53a24', 0.22, 0.3],
+  paint:  ['#e53a24', 0.175, 0.37],
   ink:    ['#1f2425', 0.46, 0.23],
-  glass:  ['#425b65', 0.065, 0.78],
+  glass:  ['#38556b', 0.08, 0.7],
   tire:   ['#212123', 0.76, 0.04],
   alloy:  ['#8d8c85', 0.31, 0.66],
-  chrome: ['#e3f0ff', 0.22, 0.72],
+  chrome: ['#e3f0ff', 0.17, 0.8],
   white:  ['#fff5d9', 0.34, 0.14],
   lamp:   ['#ffefac', 0.22, 0.16],
   tail:   ['#ee1233', 0.25, 0.24],

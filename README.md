@@ -27,7 +27,7 @@ npm start
 
 Open the printed `http://<your-wifi-ip>:3000` address and tap **Host Lobby**. Other players on the same Wi-Fi can scan the lobby QR or open that address and enter the four-character code in **Join Lobby**. This works without internet access.
 
-On a local server, **Quick Play** can group players starting Checkpoint Brawl on Iron Crossing GP with dynamic weather. It leaves host-created lobbies alone. If Wi-Fi drops, keep the tab open. The game tries to reconnect for 15 seconds and restores the same car, score and host role if successful. The race keeps running during that time.
+On a local server, **Quick Play** can group players starting Rally Brawl on Iron Crossing GP with dynamic weather. It leaves host-created lobbies alone. If Wi-Fi drops, keep the tab open. The game tries to reconnect for 15 seconds and restores the same car, score and host role if successful. The race keeps running during that time.
 
 For local development with hot reload:
 
@@ -85,14 +85,17 @@ Use the arrows on the home screen to browse the five vehicles. Drag a vehicle to
 
 New drivers start with the red No. 17 Interceptor. The blue Vagabond is one step to the right. Open **Track** to choose from five road courses and the Quarry Bowl arena, then pick Sun, Dynamic, Rain, Snow or Night. The [illustrated course guide](docs/courses/README.md) shows all six maps, how to use the shortcuts and which surfaces need earlier braking.
 
-Three.js renders the cars, villas and vegetation. The client paints the roads and landscape once per course and snow cover. Rain brings stronger gusts, softer shadows, puddles and less grip. Spruce Pass keeps its ice and deep snow even when the sun comes out. Slag Foundry runs its changing weather at night.
+Three.js renders the cars, villas, timber lodges, mills and vegetation. Trees and grass use curved surfaces with transparent textures. Gusts travel through the olive rows and bend the grass. Rain strengthens the wind, softens shadows and leaves slippery puddles. Windows light up at dusk, and snow settles on roofs and branches. Spruce Pass keeps its ice and deep snow even when the sun comes out. Slag Foundry runs its changing weather at night.
 
-The [nine-second preview](docs/screenshots/rally-weather.mp4) uses a staged camera and a shorter weather cycle. Compare the same bend in [sunshine](docs/screenshots/rally-sun.jpg) and [rain](docs/screenshots/rally-rain.jpg).
+See Quick Play on [Spruce Pass in snow](docs/screenshots/roadside-snow.jpg), [Drawbridge Gorge in rain](docs/screenshots/roadside-rain.jpg) and [Slag Foundry at night](docs/screenshots/roadside-night.jpg). The [Orchard Crossroads close-up](docs/screenshots/roadside-villa.jpg) uses a staged camera to show the villa and garden.
+
+The original [nine-second weather study](docs/screenshots/rally-weather.mp4) uses a staged camera and a shorter weather cycle. Compare the same bend in [sunshine](docs/screenshots/rally-sun.jpg) and [rain](docs/screenshots/rally-rain.jpg).
 
 The system setting for reduced motion stops the wind animation. Browsers without WebGL 2 use painted scenery, still previews and overhead sprites, with canvas animation for the chariot blades. Rain and grip changes still work. The models live in `client/src/toybox`, the placement rules in `client/src/scenery.ts` and the ground artwork in `client/src/rally.ts`. See the [garage](docs/screenshots/rally-menu.jpg), [race](docs/screenshots/rally-race.jpg) and [touch controls](docs/screenshots/rally-mobile.jpg).
 
-## Gameplay — Checkpoint Brawl
-- **Score points** by passing checkpoints (+25, +10 leader bonus), completing laps (+75), and wrecking rivals (+60, +20 assist).
+## Gameplay — Rally Brawl
+- **Score points** as you cover each sector (+25, +10 for first), complete laps (+75), and wreck rivals (+60, +20 assist). Any driving line counts, including both open shortcuts.
+- **Collect a case** by driving over it. [Weapon cases](docs/screenshots/rally-pickups.jpg) use the same symbols as the dashboard. Cases appear at random spots across the road or arena. Untouched cases start moving to new spots one at a time, about 1.8 seconds apart. A case stays put while a driver is close. Collected cases reappear elsewhere after four seconds. Overdrive doubles both rates.
 - **Launch a rival** with a hard hit that leaves them at 60% hull or less. Lighter and more damaged vehicles fly farther. If you're tumbling, tap **Nitro** (`Shift`) in midair to spend 14 nitro and regain control. A regular ramp jump doesn't need recovery.
 - **Dynamic overhead camera**: Zooms out smoothly at high speed, during jumps, and when nearby rivals or explosions heat up; zooms in closer on tight slow corners.
 - **Weapons & pickups**:
@@ -100,7 +103,7 @@ The system setting for reduced motion stops the wind animation. Browsers without
   - **Mines**: Drop behind your car; arm after 0.5s and blast tailgaters (jump ramps vault over mines).
   - **Track-Following Missiles**: Curve along the track around corners and home onto rivals ahead.
   - **Orbiting Missiles**: Three missiles orbit your car, damaging close rivals and intercepting incoming enemy missiles and mines.
-  - **Repair (+45 HP) & Nitro (+70 boost)**: Spawn on track pads and drop from wrecked cars.
+  - **Repair (+45 HP) and nitro (+70 boost)** appear in cases and drop from wrecked cars.
 
 ## Controls
 - **Phone Touch**: Drag left steering pad (auto-gas on by default, pull down to brake), one big **FIRE** button on the right, plus **NITRO**.

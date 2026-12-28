@@ -1,3 +1,4 @@
+import type { RoadsidePlot } from './scenery.js';
 import { riverCenter, snowCover, type Material, type TrackDefinition } from '@supcar/shared';
 
 type Context = CanvasRenderingContext2D;
@@ -246,18 +247,18 @@ export function drawDebris(c: Context, kind: TrackDefinition['debris']) {
   c.restore();
 }
 
-// Roadside objects are stationary and painted underneath the moving foliage.
-export function drawRoadside(c: Context, track: TrackDefinition, x: number, y: number, angle: number) {
+// Static silhouettes for devices without WebGL or while the texture sheets load.
+export function drawRoadside(c: Context, plot: RoadsidePlot, snow: boolean) {
+  const { kind, x, y, angle, size } = plot;
   c.save();
   c.translate(x, y);
   c.rotate(angle);
   const rand = generator(Math.round(x * 1345 + y));
-  const size = 0.65 + rand() * 0.5;
   c.scale(size, size);
   c.shadowColor = '#22163377';
   c.shadowOffsetX = 7;
   c.shadowOffsetY = 9;
-  if (track.landscape === 'sawmill' || track.landscape === 'alpine') {
+  if (kind === 'logs') {
     const height = 3 + Math.floor(rand() * 4);
     for (let i = 0; i < height; i++) {
       const x = -49 + rand() * 13, y = i * 10 - 30;
@@ -265,13 +266,13 @@ export function drawRoadside(c: Context, track: TrackDefinition, x: number, y: n
       c.fillRect(x, y, 98, 11);
       c.fillStyle = '#ab6840';
       c.fillRect(x, y, 98, 8);
-      c.fillStyle = track.landscape === 'alpine' ? '#dceafa' : '#edc383';
+      c.fillStyle = snow ? '#dceafa' : '#edc383';
       c.fillRect(x, y, 98, 3);
       c.fillRect(x, y, 6, 9);
     }
     c.fillStyle = '#352921';
     for (const x of [-29, 29]) c.fillRect(x, -31, 4, 10 * height + 2);
-  } else if (track.landscape === 'steelworks' && rand() < 0.45) {
+  } else if (kind === 'coils') {
     // Coils of sheet steel waiting to be loaded.
     for (const x of [-30, 30]) {
       for (let radius = 28; radius > 4; radius -= 3) {
@@ -286,14 +287,15 @@ export function drawRoadside(c: Context, track: TrackDefinition, x: number, y: n
       c.fillStyle = '#392327';
       c.fillRect(x - 5, -5, 10, 10);
     }
-  } else if (track.landscape === 'steelworks') {
+  } else if (kind === 'mill' || kind === 'lodge') {
+    if (kind === 'lodge') c.scale(0.88, 0.8);
     c.fillStyle = '#332b31';
     c.fillRect(-62, -42, 126, 90);
     for (let i = 0; i < 2; i++) {
       const y = i * 42 - 40;
-      c.fillStyle = '#a75d3e';
+      c.fillStyle = snow ? '#edf6ff' : '#a75d3e';
       c.fillRect(-62, y, 124, 22);
-      c.fillStyle = '#643d37';
+      c.fillStyle = snow ? '#aebace' : '#643d37';
       c.fillRect(-62, y + 22, 124, 19);
       c.fillStyle = '#e7a37a';
       for (let x = -60; x < 61; x += 8) c.fillRect(x, y, 1, 39);
@@ -307,7 +309,7 @@ export function drawRoadside(c: Context, track: TrackDefinition, x: number, y: n
       c.fillStyle = '#2e2525';
       c.fillRect(x - 9, -44, 18, 15);
     }
-  } else if (track.landscape === 'orchard') {
+  } else if (kind === 'orchard') {
     for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) {
       c.fillStyle = '#314527';
       c.beginPath();

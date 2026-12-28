@@ -1,3 +1,4 @@
+import { weaponIcons } from './pickupArt.js';
 import '@fontsource/barlow/latin-700.css';
 import '@fontsource/barlow-condensed/latin-800.css';
 import '@fontsource/barlow-condensed/latin-900-italic.css';
@@ -91,16 +92,6 @@ function formatTimer(seconds: number): string {
   const rem = s % 60;
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
-
-const weaponIcons: Record<SpecialWeaponType, string> = {
-  track_missile: 'M18 37L35 20Q42 14 50 14Q50 22 44 29L27 46L26 52L22 48L22 42L16 42L12 38ZM14 44L20 50L11 53Z',
-  mine: 'M14 32a18 18 0 1 0 36 0a18 18 0 1 0 -36 0 M20 32a12 12 0 1 1 24 0a12 12 0 1 1 -24 0 M26 32a6 6 0 1 0 12 0a6 6 0 1 0 -12 0',
-  caltrops: 'M32 10L36 31L53 45L35 39L32 53L29 39L11 45L28 31Z',
-  oil_slick: 'M32 11Q47 30 47 38a15 15 0 1 1 -30 0Q17 30 32 11',
-  ripsaw: 'M32 10L37 18L48 16L46 27L54 32L46 37L48 48L37 46L32 54L27 46L16 48L18 37L10 32L18 27L16 16L27 18ZM26 32a6 6 0 1 0 12 0a6 6 0 1 0 -12 0',
-  emp_pulse: 'M36 10L16 35H29L26 54L48 26H35Z',
-  orbit_missiles: 'M25 19a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M14 40a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M36 40a7 7 0 1 0 14 0a7 7 0 1 0 -14 0',
-};
 
 function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: string; sub: string } {
   if (!weapon) return { main: 'MG', sub: 'FIRE' };
@@ -1216,8 +1207,6 @@ function bootstrap(): void {
         showWorldBanner('OVERDRIVE! 2X BOUNTY & PICKUPS!', '#ff3b30');
       } else if (ev.type === 'sudden_death') {
         showWorldBanner('1-HP SUDDEN DEATH OVERTIME!', '#ff3b30');
-      } else if (ev.type === 'barrier_break') {
-        showWorldBanner('SHORTCUT BLASTED OPEN!', '#32d74b');
       } else if (ev.type === 'boss_plate_break') {
         showWorldBanner('WAR RIG ARMOR SHATTERED!', '#ff9f0a');
       }

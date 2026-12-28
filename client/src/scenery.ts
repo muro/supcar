@@ -6,26 +6,77 @@ export function woodland(track: TrackDefinition) {
 
 // Use the same footprint for the painted courtyard, model and non-WebGL fallback.
 export function villaPlots(track: TrackDefinition) {
-  if (track.id === 'drawbridge_gorge') return [[1280, 840, 500], [2480, 1040, 540]];
-  if (track.id === 'crossroads_brawl') return [[578, 973, 482], [2560, 950, 545]];
+  if (track.id === 'drawbridge_gorge') return [[1260, 610, 500], [2690, 1030, 540]];
+  if (track.id === 'crossroads_brawl') return [[840, 1000, 482], [2690, 920, 545]];
   return [];
 }
 
 // The simulation decides when the weather changes. Only the visuals ease in and out.
-export function rainAmount(previous: number | undefined, weather: ActiveWeather, dt: number) {
-  const target = weather === 'rain' ? 1 : 0;
+function approach(previous: number | undefined, active: boolean, dt: number) {
+  const target = active ? 1 : 0;
   if (previous === undefined) return target;
   return previous + Math.max(-dt * 0.55, Math.min(dt * 0.8, target - previous));
 }
 
+export interface SceneryWeather {
+  rain: number;
+  snowfall: number;
+  snow: boolean;
+  night: boolean;
+  dusk: boolean;
+  wind: number;
+}
+
+export function sceneryWeather(
+  track: TrackDefinition, weather: ActiveWeather, dynamic: boolean,
+  previous: SceneryWeather | undefined, dt: number, reducedMotion: boolean,
+): SceneryWeather {
+  const rain = approach(previous?.rain, weather === 'rain', dt);
+  const snowfall = approach(previous?.snowfall, weather === 'snow', dt);
+  // Snow on the road is independent of falling flakes. The pass stays frozen.
+  const snow = weather === 'snow' || track.landscape === 'alpine';
+  const night = weather === 'night' || (dynamic && track.conditions[0] === 'night');
+  const dusk = dynamic && track.landscape === 'sawmill';
+  const breeze = night ? 0.24 : 0.36;
+  const wind = reducedMotion ? 0 : breeze + (1 - breeze) * Math.max(rain, 0.69 * snowfall);
+  return { rain, snowfall, snow, night, dusk, wind };
+}
+
+type RoadsideKind = 'lodge' | 'mill' | 'coils' | 'logs' | 'rocks' | 'orchard';
+
+export interface RoadsidePlot {
+  kind: RoadsideKind;
+  x: number;
+  y: number;
+  angle: number;
+  size: number;
+}
+
+export interface SceneryObject extends Omit<RoadsidePlot, 'kind'> {
+  kind: Exclude<RoadsideKind, 'orchard'> | 'olive' | 'villa' | 'pine' | 'cypress' | 'fir' | 'grass' | 'fern' | 'flowers';
+}
+
+function roadsideKind(landscape: TrackDefinition['landscape'], index: number): RoadsideKind {
+  switch (landscape) {
+    case 'orchard': return 'orchard';
+    case 'sawmill':
+    case 'alpine': return index % 3 === 1 ? 'lodge' : 'logs';
+    case 'steelworks': return index % 3 === 0 ? 'coils' : 'mill';
+    default: return 'rocks';
+  }
+}
+
 export function roadsidePlots(track: TrackDefinition) {
-  const plots: { x: number; y: number; angle: number }[] = [];
+  const plots: RoadsidePlot[] = [];
   const villas = villaPlots(track);
   const interval = track.isArena ? 7 : track.landscape === 'orchard' ? 19 : 34;
   for (let i = 0; i < track.samples.length; i += interval + (i * 7 % 13)) {
     const p = track.samples[i];
     const side = track.isArena || i % 3 === 0 ? -1 : 1;
-    const d = side * (track.isArena ? 328 : p.halfWidthL + p.shoulderL + 108 + 60 * Math.sin(i) ** 2);
+    const kind = roadsideKind(track.landscape, plots.length);
+    const offset = kind === 'lodge' || kind === 'mill' ? 96 : 108 + 60 * Math.sin(i) ** 2;
+    const verge = side < 0 ? p.halfWidthL + p.shoulderL : p.halfWidthR + p.shoulderR;
+    const d = side * (track.isArena ? 328 : verge + offset);
     const x = p.x + d * p.nx, y = p.y + d * p.ny;
     const q = queryTrackPoint(track, x, y);
     if (q.distFromCenter < q.barrierDist + 90 || queryShortcutLane(track.shortcuts, x, y, 100)) continue;
@@ -33,22 +84,17 @@ export function roadsidePlots(track: TrackDefinition) {
     if (track.trainCrossing && Math.abs(track.trainCrossing.x - x) < 135) continue;
     if (villas.some(([vx, vy, size]) => Math.hypot(vx + size / 2 - x, vy + size / 2 - y) < size * 0.76)) continue;
     if (plots.some(o => Math.hypot(o.x - x, o.y - y) < 220)) continue;
-    plots.push({ x, y, angle: track.landscape === 'orchard' ? -0.2 : Math.atan2(p.ty, p.tx) });
+    const angle = kind === 'orchard' ? -0.2 : Math.atan2(p.ty, p.tx);
+    // Keep the rows and rooflines within the reserved plot on either side of the road.
+    const size = 0.88 + 0.12 * Math.cos(i * 5.07);
+    plots.push({ kind, x, y, angle, size });
   }
   return plots;
 }
 
-export interface Planting {
-  kind: 'villa' | 'pine' | 'cypress' | 'fir' | 'grass' | 'fern' | 'flowers';
-  x: number;
-  y: number;
-  size: number;
-  angle: number;
-}
-
 // One deterministic layout per course. No placement queries on the racing loop.
-export function sceneryFor(track: TrackDefinition): Planting[] {
-  const layout: Planting[] = [];
+export function sceneryFor(track: TrackDefinition): SceneryObject[] {
+  const layout: SceneryObject[] = [];
   let seed = 717;
   const rand = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
   const plots = villaPlots(track);
@@ -64,6 +110,23 @@ export function sceneryFor(track: TrackDefinition): Planting[] {
   }
 
   const features = roadsidePlots(track);
+  for (const { kind, x, y, size, angle } of features) {
+    // Map rotation is clockwise. Three's positive rotation about Y is counterclockwise.
+    if (kind !== 'orchard') {
+      layout.push({ kind, x, y, size, angle: -angle });
+      continue;
+    }
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    for (const row of [-1, 0, 1]) for (const col of [-1, 0, 1]) {
+      layout.push({
+        kind: 'olive',
+        x: x + 38 * size * (col * cos - row * sin),
+        y: y + 38 * size * (col * sin + row * cos),
+        angle: Math.sin(x + col * 8 + row),
+        size: size * (15.5 + 2 * Math.cos(y + row * 9 + col)),
+      });
+    }
+  }
   const dark = woodland(track);
   const tree = dark ? 'fir' : 'pine';
   const grass = dark ? 'fern' : 'grass';

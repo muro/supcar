@@ -146,7 +146,7 @@ describe('SUPCAR local Wi-Fi server', () => {
     room.startMatch();
     room.state.phase = 'racing';
     room.state.phaseTimer = 120;
-    room.tick(); // Award the starting checkpoint before setting the score to preserve.
+    room.tick();
     room.state.cars[0].score = 777;
     const disconnected = new Promise(resolve => [...handle!.wss.clients][0].once('close', resolve));
     first.terminate();
