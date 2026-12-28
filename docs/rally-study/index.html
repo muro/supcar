@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUPCAR · Top-down 70s Rally</title>
+<style>
+  @font-face {font-family: Rally; src: url("../../node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-900-italic.woff2"); font-style: italic; font-weight: 900}
+  @font-face {font-family: Dash; src: url("../../node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-800-normal.woff2"); font-weight: 800}
+  @font-face {font-family: Barlow; src: url("../../node_modules/@fontsource/barlow/files/barlow-latin-700-normal.woff2"); font-weight: 700}
+  * {box-sizing: border-box}
+  [hidden] {display: none !important}
+  :root {--paper: #fff4dc; --sun: #ffbf3d; --ink: #101615; --rail: 88px}
+  body {margin: 0; background: var(--ink); color: var(--paper); font: 700 15px Barlow, sans-serif}
+  main {min-height: 100dvh; display: grid; place-content: center; justify-items: center}
+  figure {
+    margin: 0; position: relative; width: min(100vw, calc((100dvh - var(--rail)) * 16 / 9));
+    aspect-ratio: 16/9; background: #080c0c; container-type: inline-size;
+  }
+  figure img {width: 100%; height: 100%; position: absolute; inset: 0; display: block; object-fit: cover}
+  #still {object-position: var(--player-x, 50%) center}
+  #closeup {display: none}
+  #viewer:fullscreen {display: grid; place-items: center}
+  #viewer:fullscreen figure {width: min(100vw, 177.77778dvh); height: min(100dvh, 56.25vw)}
+  .instruments {
+    position: absolute; inset: 0; display: grid; grid-template: auto auto / auto auto;
+    align-content: space-between; justify-content: space-between; padding: 2cqw 2.65cqw;
+    background:
+      radial-gradient(ellipse 24% 24% at 3% 3%, #0912249e, transparent),
+      radial-gradient(ellipse 22% 24% at 97% 3%, #09122491, transparent),
+      radial-gradient(ellipse 28% 27% at 5% 97%, #091224aa, transparent),
+      radial-gradient(ellipse 25% 30% at 96% 97%, #091224aa, transparent);
+    color: var(--paper); text-shadow: 0 0.13cqw 0.3cqw #1c100cb0;
+    font: 800 1.26cqw/1 Dash, Impact, sans-serif; letter-spacing: 0.06em;
+  }
+  .instruments strong {font: italic 900 3.15cqw/.9 Rally, Impact, sans-serif; letter-spacing: -0.025em}
+  /* The marker and the portrait crop share an anchor on the player's car. */
+  .instruments::before {
+    content: ""; position: absolute; left: var(--player-x); top: var(--marker-y);
+    transform: translate(-50%, -100%); width: max(16px, 1.55cqw); aspect-ratio: 25/17;
+    background: center / contain no-repeat url("data:image/svg+xml,%3Csvg viewBox='0 0 25 17' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M2 2H23L12.5 15Z' stroke='%23251618' stroke-width='2.4' stroke-linejoin='round' fill='%23ffc344'/%3E%3C/svg%3E");
+    filter: drop-shadow(0 1px 2px #19130677);
+  }
+  .rank, .item {display: flex; align-items: center; gap: 1cqw}
+  .rank strong {font-size: 5cqw}
+  .rank em {color: var(--sun); font-size: 2.1cqw; letter-spacing: 0}
+  .rank > span {border-left: 0.14cqw solid #fff4dc8a; padding-left: 1.1cqw; line-height: 1.5}
+  .rank b {display: block; color: var(--sun); font-size: 1.5cqw; line-height: 1}
+  .time {text-align: right}
+  .time strong {display: block; margin-bottom: 0.42cqw}
+  .meters {align-self: end; display: grid; gap: 0.52cqw 0.9cqw; grid-template-columns: auto auto; align-items: center; margin-bottom: 0.3cqw}
+  .meters i {display: block; width: 10cqw; height: .63cqw; transform: skewX(-20deg); background: #12121788; box-shadow: 0 1px 3px #17120f55}
+  .meters i::after {content: ""; display: block; height: 100%; width: 85%; background: var(--paper)}
+  .meters i:last-child::after {width: 64%; background: var(--sun)}
+  .item {justify-self: end; align-self: end; text-align: right}
+  .item svg {width: 5.7cqw; height: 5.7cqw; filter: drop-shadow(0 2px 2px #141a216b)}
+  .item strong {display: block; font-size: 2.4cqw; margin-top: .25cqw}
+  footer {
+    width: min(100vw, max(880px, calc((100dvh - var(--rail)) * 16 / 9)));
+    min-height: var(--rail); padding: 12px clamp(16px, 2vw, 44px);
+    display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  }
+  .brand {width: clamp(94px, 10vw, 150px)}
+  .caption {flex: 1; border-left: 1px solid #fff4dc35; padding-left: 20px}
+  h1 {font: italic 900 24px/.98 Rally, Impact, sans-serif; text-transform: uppercase; margin: 0 0 6px}
+  p {margin: 0; font-size: 14px; color: #c5c6b9}
+  nav, .actions {display: flex; align-items: center; gap: 9px}
+  button {color: inherit; background: transparent; padding: 0; border: 0; cursor: pointer; font: inherit}
+  button:focus-visible {outline: 2px solid white; outline-offset: 4px}
+  nav img {width: clamp(62px, 5.7vw, 96px); aspect-ratio: 16/9; display: block; opacity: .62; border-radius: 2px}
+  nav button[aria-pressed=true] img {outline: 2px solid var(--sun); outline-offset: 2px; opacity: 1}
+  nav button:hover img {opacity: 1}
+  .actions button {min-height: 44px; min-width: 44px; display: flex; align-items: center; gap: 9px; justify-content: center}
+  #hud::after {content: ''; width: 30px; height: 18px; background: radial-gradient(circle at 9px 9px, #19201e 5px, transparent 6px) #b8b9ac; border-radius: 12px}
+  #hud[aria-pressed=true]::after {background: radial-gradient(circle at 21px 9px, #19201e 5px, transparent 6px) var(--sun)}
+  button:disabled {opacity: 0.3; cursor: default}
+  @media (max-height: 520px) and (orientation: landscape) {
+    :root {--rail: 54px}
+    footer {padding-block: 5px; gap: 8px}
+    .caption {display: none}
+    .brand {width: 80px}
+    nav img {width: 54px}
+  }
+  @media (max-width: 920px) and (min-height: 521px), (orientation: portrait) {
+    :root {--rail: 166px}
+    footer {display: grid; grid-template-columns: 1fr auto; gap: 14px; padding: 16px}
+    .brand {width: 108px}
+    .caption {grid-column: 1/-1; padding: 0; border: 0}
+    .actions {grid-row: 1; grid-column: 2}
+    nav {grid-column: 1/-1; justify-content: space-between}
+    nav img {width: min(calc((100vw - 80px) / 5), 145px)}
+    figure {width: 100vw}
+  }
+  @media (max-width: 540px) and (orientation: landscape) {
+    .brand {display: none}
+  }
+  @media (orientation: portrait) {
+    #viewer:not(:fullscreen) figure {height: clamp(56.25vw, 100dvh - 212px, 132vw); aspect-ratio: auto}
+    #viewer:not(:fullscreen) .detail #still {object-fit: contain}
+  }
+  @media (max-aspect-ratio: 2/3) and (min-height: 560px) {
+    #viewer:not(:fullscreen) .detail #still {height: 56.25vw}
+    #viewer:not(:fullscreen) .detail #closeup {
+      display: block; overflow: hidden; position: absolute; inset: calc(56.25vw + 4px) 0 0;
+    }
+    #closeup img {width: 290%; height: auto; inset: auto 0 0 auto}
+    #closeup img[src="vagabond.webp"] {inset: auto auto -14vw 0}
+  }
+  @container (max-width: 750px) {
+    .instruments {font-size: max(10px, 1.8cqw); padding: 3cqw}
+    .rank strong {font-size: 7.2cqw}
+    .rank em, .item strong {font-size: 3.6cqw}
+    .rank b {font-size: 2.6cqw}
+    .time strong {font-size: 5.4cqw}
+    .item svg {width: 9cqw; height: 9cqw}
+    .meters i {height: 1.15cqw; width: 14cqw}
+  }
+</style>
+</head>
+<body>
+<main>
+  <div id="viewer">
+  <figure>
+    <img id="still" src="crossing.webp" alt="An overhead view of the red Interceptor racing toward a railway crossing.">
+    <div id="closeup"><img alt=""></div>
+    <div class="instruments" aria-label="Example race display">
+      <div class="rank"><strong><span id="position">2</span><em> / 6</em></strong><span>LAP<b>2 / 5</b></span></div>
+      <div class="time"><strong>1:42</strong>215 PTS</div>
+      <div class="meters">HULL<i></i>NITRO<i></i></div>
+      <div class="item">
+        <div>MISSILE<strong>×2</strong></div>
+        <svg viewBox="0 0 88 88" aria-hidden="true">
+          <circle cx="44" cy="44" r="42" fill="#0d161849" stroke="currentColor" stroke-width="2"/>
+          <g transform="rotate(39,44,44)">
+            <path d="M38 32Q38 24 44 15Q50 24 50 32V55H38Z" fill="currentColor"/>
+            <path d="M38 43L31 53V61L38 55M50 43L57 53V61L50 55" fill="currentColor"/>
+            <path d="M39 58L44 73L49 58" fill="#ffba32"/>
+            <path d="M38 32H50" stroke="#e3441a" stroke-width="4"/>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </figure>
+  </div>
+  <footer>
+    <img class="brand" src="../../client/public/assets/supcar.svg" alt="SUPCAR">
+    <div class="caption" aria-live="polite"><h1></h1><p></p></div>
+    <nav aria-label="Choose a concept frame"></nav>
+    <div class="actions">
+      <button type="button" id="hud" aria-pressed="true" title="Toggle the race display (H)">HUD</button>
+      <button type="button" id="expand" aria-label="Full screen" title="Full screen (F)">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15"/></svg>
+      </button>
+    </div>
+  </footer>
+</main>
+<script>
+  const frames = [
+    { file: 'crossing', title: 'Railway crossing', caption: 'The red Interceptor pulls ahead of the blue hatch as the train approaches.',
+      race: { x: 46.1, y: 50.2, position: 2 },
+      alt: 'Headlights and signal lamps reflect on a damp road among dark pines, seen from above.' },
+    { file: 'switchback', title: 'Villa hairpin', caption: 'The blue Vagabond fires a missile on the inside line.',
+      race: { x: 27.4, y: 26.4, position: 1 },
+      alt: 'Four cars round a hairpin between a lakeside villa and the water, seen from above.' },
+    { file: 'lakeside', title: 'Lakeside bend', caption: 'The red coupé follows the twin stripes through a fast bend.',
+      race: { x: 47.6, y: 40.2, position: 2 },
+      alt: 'Close overhead view of the red number 17 and the cobalt hatch along a stone parapet.' },
+    { file: 'pursuit', title: 'Interceptor · 17', caption: 'Twin barrels hide in the oval grille of the red coupé.',
+      alt: 'A long vermilion fastback with a saffron flash races ahead of the short cobalt hatch.' },
+    { file: 'vagabond', title: 'Vagabond · 7', caption: 'A yellow rally lamp flips up just before the missile fires.',
+      alt: 'A silver dart shoots from the hidden socket of a blue hatch in a lakeside road gallery.' },
+  ];
+  const figure = document.querySelector('figure');
+  const still = document.querySelector('#still');
+  const hud = document.querySelector('#hud');
+  const expand = document.querySelector('#expand');
+  const nav = document.querySelector('nav');
+  const instruments = document.querySelector('.instruments');
+  let index = 0;
+  let showHud = true;
+  frames.forEach(({file, title}, i) => {
+    const button = document.createElement('button');
+    const img = new Image();
+    img.src = file + '.webp';
+    img.alt = button.title = title;
+    button.append(img);
+    button.onclick = () => show(i);
+    nav.append(button);
+  });
+  function show(i) {
+    index = (i + frames.length) % frames.length;
+    const frame = frames[index];
+    still.src = frame.file + '.webp';
+    still.alt = frame.alt;
+    document.querySelector('h1').textContent = frame.title;
+    document.querySelector('p').textContent = frame.caption;
+    Array.from(nav.children).forEach((button, n) => button.setAttribute('aria-pressed', n === index));
+    hud.disabled = !frame.race;
+    figure.classList.toggle('detail', !frame.race);
+    if (frame.race) {
+      figure.style.setProperty('--player-x', frame.race.x + '%');
+      figure.style.setProperty('--marker-y', frame.race.y + '%');
+      document.querySelector('#position').textContent = frame.race.position;
+    } else {
+      figure.style.removeProperty('--player-x');
+      document.querySelector('#closeup img').src = frame.file + '.webp';
+    }
+    instruments.hidden = !showHud || !frame.race;
+    hud.setAttribute('aria-pressed', !instruments.hidden);
+  }
+  hud.onclick = () => { showHud = !showHud; show(index); };
+  expand.hidden = !document.fullscreenEnabled;
+  expand.onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.querySelector('#viewer').requestFullscreen();
+  figure.onclick = event => show(index + (event.clientX < innerWidth / 2 ? -1 : 1));
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'ArrowLeft') show(index - 1);
+    if (e.key === 'ArrowRight') show(index + 1);
+    if (e.key.toLowerCase() === 'h') hud.click();
+    if (e.key.toLowerCase() === 'f') expand.click();
+  });
+  show(0);
+</script>
+</body>
+</html>
