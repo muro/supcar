@@ -1099,7 +1099,9 @@ function placeBehindPack(state: GameState, car: CarState, track: TrackDefinition
       car.raceProgress = target + offset;
       // Skip gates behind the spawn without awarding points or letting a car reclaim old gates.
       const count = track.checkpoints.length;
-      const passed = Math.floor(car.raceProgress / track.totalLength * count) + 1;
+      const completed = Math.floor(car.raceProgress / track.totalLength);
+      const station = car.raceProgress - completed * track.totalLength;
+      const passed = completed * count + track.checkpoints.filter(cp => cp.splineDist <= station).length;
       if (passed > car.totalCheckpoints) {
         car.totalCheckpoints = passed;
         car.nextCheckpoint = passed % count;
@@ -1150,6 +1152,8 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
   car.respawnTimer = 0;
   car.shieldTimer = state.config.mode === 'race' ? 2 : SPAWN_SHIELD_TIME;
   car.shortcutId = null;
+  car.drifting = false;
+  car.incomingMissileDist = 0;
   car.drafting = false;
   car.lastRamTime = car.lastDamageTime = -99;
   car.lastRammedBy = null;

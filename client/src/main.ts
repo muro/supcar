@@ -350,7 +350,6 @@ function bootstrap(): void {
     }, 2200);
   };
   nameInput.value = localStorage.getItem('supcar_name') || `RACER${Math.floor(10 + Math.random() * 89)}`;
-  let forceShowTouch = false;
   let lanInfo: LanInfo | null = null;
   let currentOfferCode = '';
   let currentAnswerCode = '';
@@ -603,6 +602,7 @@ function bootstrap(): void {
         gamepadBadge.textContent = 'Controller Ready';
       }
       syncSteerModeUI(steerMode);
+      updateTouchVisibility();
     },
   });
 
@@ -620,8 +620,7 @@ function bootstrap(): void {
     onGesture: () => sound.unlock(),
   });
 
-  forceShowTouch = input.isTouchDevice;
-  chkShowTouch.checked = forceShowTouch;
+  chkShowTouch.checked = localStorage.getItem('supcar_show_touch') === 'true';
 
   const syncSteerModeUI = (mode: SteerMode) => {
     byId('dlg-mode-direct').classList.toggle('is-active', mode === 'direct');
@@ -653,11 +652,6 @@ function bootstrap(): void {
           ? 'Left / Right arcade buttons active.'
           : 'Direct Stick active — push toward the direction you want to drive.';
     showError('');
-    if (mode === 'tilt') {
-      forceShowTouch = true;
-      chkShowTouch.checked = true;
-    }
-    syncSteerModeUI(mode);
   };
 
   byId('dlg-mode-direct').addEventListener('click', () => void applySteerMode('direct'));
@@ -673,14 +667,34 @@ function bootstrap(): void {
     input.setAutoThrottle(chkAutoGas.checked);
   });
   chkShowTouch.addEventListener('change', () => {
-    forceShowTouch = chkShowTouch.checked;
+    localStorage.setItem('supcar_show_touch', String(chkShowTouch.checked));
     updateTouchVisibility();
   });
 
   const updateTouchVisibility = () => {
-    const inRace = net.latestState && (net.latestState.phase === 'countdown' || net.latestState.phase === 'racing');
-    touchControlsEl.hidden = !(inRace && (forceShowTouch || input.isTouchDevice || input.mode === 'tilt'));
+    const show = !hudOverlay.hidden && (chkShowTouch.checked || input.isTouchDevice || input.mode === 'tilt');
+    if (touchControlsEl.hidden === show) touchControlsEl.hidden = !show;
   };
+
+  // The game fills the page. After zoom or a keyboard resize, only part of it
+  // may be visible. Keep the race buttons anchored to the visible corners.
+  const viewport = window.visualViewport;
+  const fitRaceHud = () => {
+    if (hudOverlay.hidden) return;
+    updateTouchVisibility();
+    if (!viewport || !viewport.width || !viewport.height) return;
+    const scale = viewport.scale || 1;
+    hudOverlay.style.width = `${viewport.width * scale}px`;
+    hudOverlay.style.height = `${viewport.height * scale}px`;
+    hudOverlay.style.transform = `translate(${viewport.pageLeft}px, ${viewport.pageTop}px) scale(${1 / scale})`;
+  };
+  viewport?.addEventListener('resize', fitRaceHud);
+  viewport?.addEventListener('scroll', fitRaceHud);
+  window.addEventListener('pageshow', fitRaceHud);
+  window.addEventListener('focus', fitRaceHud);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) fitRaceHud();
+  });
 
   // Network Client (handles WS Local Server + Phone Host P2P + Phone Guest P2P)
   const net = new NetworkClient({
@@ -957,6 +971,7 @@ function bootstrap(): void {
 
   function syncScreens(state: GameState | null): void {
     if (!state) {
+      input.releaseInputs();
       lastRenderedPhase = null;
       homeOverlay.hidden = false;
       roomOverlay.hidden = true;
@@ -975,7 +990,12 @@ function bootstrap(): void {
     roomOverlay.hidden = state.phase !== 'lobby';
     hudOverlay.hidden = state.phase !== 'countdown' && state.phase !== 'racing';
     resultsOverlay.hidden = state.phase !== 'finished';
-    updateTouchVisibility();
+    if (hudOverlay.hidden) {
+      input.releaseInputs();
+      touchControlsEl.hidden = true;
+    } else {
+      fitRaceHud();
+    }
 
     if (state.phase === 'lobby') {
       if (pauseDialog.open) pauseDialog.close();
@@ -1290,7 +1310,10 @@ function bootstrap(): void {
     const lockProgress = localCar.mgTargetId ? Math.min(1, localCar.mgLockTime / MG_LOCK_DELAY) : 0;
     hudMgStatus.classList.remove('is-locked', 'is-repairing', 'is-damaged');
     let showStatus = true;
-    if (localCar.launchVz > 0 && localCar.nitro >= RECOVERY_NITRO_COST) {
+    if (!localCar.alive) {
+      setText(hudMgStatus, localCar.eliminated ? 'OUT THIS ROUND' : `RESPAWN IN ${localCar.respawnTimer.toFixed(1)}s`);
+      hudMgStatus.classList.add('is-damaged');
+    } else if (localCar.launchVz > 0 && localCar.nitro >= RECOVERY_NITRO_COST) {
       const button = input.gamepadName || !touchControlsEl.hidden ? 'NITRO' : 'SHIFT';
       setText(hudMgStatus, `TAP ${button} TO RECOVER`);
       hudMgStatus.classList.add('is-locked');
@@ -1540,6 +1563,7 @@ function bootstrap(): void {
   const openPauseMenu = () => {
     btnPauseToLobby.hidden = net.latestState?.hostId !== net.playerId;
     if (!pauseDialog.open) {
+      input.releaseInputs();
       pauseDialog.showModal();
     }
   };

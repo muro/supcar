@@ -9,6 +9,22 @@ import { generateQrMatrix, renderQrSvg } from './qr.js';
 import { packSdpSignal, PhoneHostEngine, unpackSdpSignal } from './p2p.js';
 
 describe('SUPCAR client systems', () => {
+  it('follows the local driver immediately when they respawn across the map', () => {
+    const track = TRACKS.amiga_circuit;
+    const state = createInitialGameState('CAM', 'p1', {
+      trackId: track.id, mode: 'race', weather: 'clear', botCount: 0, isPublic: false,
+    }, createSimContext(7));
+    state.phase = 'racing';
+    const car = createCarState({ id: 'p1', name: 'ME', color: '#ef251b', isBot: false, slotIndex: 0, track });
+    state.cars = [car];
+    const camera = createCamera(car.x, car.y);
+    Object.assign(car, { alive: false, deaths: 1 });
+    updateDynamicCamera(camera, state, car, 390, 844, DT);
+    Object.assign(car, { alive: true, x: 3440, y: 1100, shieldTimer: 2 });
+    updateDynamicCamera(camera, state, car, 390, 844, DT);
+    expect(Math.hypot(camera.x - car.x, camera.y - car.y)).toBeLessThan(5);
+  });
+
   it('never replays already simulated time during a long held throttle', () => {
     let socket: EventTarget;
     class Socket extends EventTarget {

@@ -9,6 +9,7 @@ export interface CameraState {
   shakeX: number;
   shakeY: number;
   tiltRad: number;
+  lastLife?: number;
 }
 
 // Conservative world bounds including camera roll and shake. Keep these in world
@@ -33,6 +34,7 @@ export function createCamera(x = 1600, y = 1100): CameraState {
     shakeX: 0,
     shakeY: 0,
     tiltRad: 0,
+    lastLife: undefined,
   };
 }
 
@@ -67,6 +69,7 @@ export function updateDynamicCamera(
   const baseScale = clamp(diag / 1220, 0.57, 1.95);
 
   if (!focusCar) {
+    cam.lastLife = undefined;
     const cx = track.isArena && track.arenaCenter ? track.arenaCenter.x : track.worldWidth * 0.5;
     const cy = track.isArena && track.arenaCenter ? track.arenaCenter.y : track.worldHeight * 0.5;
     const targetZoom = baseScale * (track.isArena ? 0.7 : 0.48);
@@ -77,6 +80,13 @@ export function updateDynamicCamera(
     cam.shakeY = 0;
     return;
   }
+
+  // The pack can be several screens away from the crash site.
+  if (focusCar.alive && cam.lastLife !== undefined && cam.lastLife !== focusCar.deaths && state.config.mode !== 'sumo') {
+    cam.x = focusCar.x;
+    cam.y = focusCar.y;
+  }
+  cam.lastLife = focusCar.alive ? focusCar.deaths : -1;
 
   // Dedicated arena framing for Voltage Ring Sumo so the whole electric ring stays readable on phones!
   if (state.config.mode === 'sumo' && track.isArena && track.arenaCenter) {

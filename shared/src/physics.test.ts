@@ -754,6 +754,23 @@ describe('SUPCAR shared simulation', () => {
 });
 
 describe('Pack racing', () => {
+  it.each([
+    ['amiga_circuit', 0.61, 4],
+    ['drawbridge_gorge', 0.58, 6],
+  ] as const)('uses actual gate positions when respawning on %s', (id, fraction, next) => {
+    const f = makeRaceState(id);
+    const { p1, p2, track } = f;
+    const target = (1 + fraction) * track.totalLength;
+    place(f, p2, target + 240);
+    Object.assign(p1, { alive: false, respawnTimer: DT, deaths: 1 });
+    runTicks(f, 1);
+    expect(p1.raceProgress).toBeCloseTo(target);
+    expect(p1.nextCheckpoint).toBe(next);
+    expect(p1.totalCheckpoints).toBe(track.checkpoints.length + next);
+    expect(p1.lap).toBe(2);
+    expect(p1.score).toBe(0);
+  });
+
   it('uses the upper median of a split pack and avoids respawning on another car', () => {
     const f = makeRaceState();
     const { p1, p2, track, state } = f;

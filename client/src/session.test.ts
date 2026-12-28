@@ -53,6 +53,41 @@ afterEach(() => {
 });
 
 describe('Guest driving and room recovery', () => {
+  it('snaps a returning driver to the host position even when a bike is next to the wreck', () => {
+    const { net, state, sockets } = client();
+    const car = state.cars[0];
+    const bike = createCarState({
+      id: 'rival', name: 'SAM', color: '#15865d', carClass: 'bike', isBot: false,
+      slotIndex: 1, track: TRACKS.thunderdome_arena,
+    });
+    Object.assign(bike, { x: car.x, y: car.y });
+    state.cars.unshift(bike);
+    Object.assign(car, { alive: false, deaths: 1, hp: 0, vx: 45 });
+    sockets[0].receive({ type: 'state', state });
+    Object.assign(car, { alive: true, hp: car.maxHp, x: car.x + 95, vx: 0, shieldTimer: 2 });
+    sockets[0].receive({ type: 'state', state });
+    const rendered = net.getInterpolatedState(performance.now())!;
+    expect(rendered.cars[0]).toMatchObject({ id: 'rival', carClass: 'bike' });
+    expect(rendered.cars[1]).toEqual(car);
+    expect(net.predictedCar).toEqual(car);
+  });
+
+  it('discards old movement for both drivers if the network skipped the wreck', () => {
+    const { net, sockets, state } = client();
+    state.cars.push(createCarState({
+      id: 'rival', name: 'SAM', color: '#15865d', carClass: 'bike', isBot: false,
+      slotIndex: 1, track: TRACKS.thunderdome_arena,
+    }));
+    sockets[0].receive({ type: 'state', state });
+    net.predictLocalStep({ seq: 9, throttle: 1, steer: 0, boost: false, fire: false }, DT);
+    for (const car of state.cars) {
+      car.deaths++;
+      car.x += 70;
+    }
+    sockets[0].receive({ type: 'state', state });
+    expect(net.getInterpolatedState(performance.now())!.cars).toEqual(state.cars);
+  });
+
   it('predicts Sumo movement and boost at full speed between snapshots', () => {
     const { net, sockets, state } = client();
     const car = state.cars[0];

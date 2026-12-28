@@ -21,6 +21,7 @@ export class InputController {
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
+  private stickRadius = 46;
   private stickDx = 0;
   private stickDy = 0;
 
@@ -31,6 +32,7 @@ export class InputController {
   private touchFire = false;
   private touchBoost = false;
   private touchHorn = false;
+  private readonly releaseButton = new Map<number, () => void>();
 
   // Tilt / accelerometer state
   private steerMode: SteerMode = 'direct';
@@ -43,6 +45,7 @@ export class InputController {
 
   // Gamepad state
   private connectedGamepadName: string | null = null;
+  private gamepadBlocked = false;
   private onStatusChange?: (status: { gamepadName: string | null; steerMode: SteerMode }) => void;
 
   readonly touchVisual: TouchVisualState = {
@@ -52,7 +55,11 @@ export class InputController {
     tiltNormalized: 0,
   };
 
-  readonly isTouchDevice: boolean;
+  private touchDetected = false;
+
+  get isTouchDevice(): boolean {
+    return this.touchDetected;
+  }
 
   constructor(opts?: {
     initialMode?: SteerMode;
@@ -60,15 +67,33 @@ export class InputController {
     onAnyUserGesture?: () => void;
     onStatusChange?: (status: { gamepadName: string | null; steerMode: SteerMode }) => void;
   }) {
-    this.isTouchDevice =
-      typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
     if (opts?.initialMode) {
       this.steerMode = opts.initialMode;
     }
     this.onStatusChange = opts?.onStatusChange;
 
     if (typeof window !== 'undefined') {
+      // A browser can first report a mouse and only expose touch after joining.
+      // Once we know touch works, keep it available through input and screen changes.
+      const coarse = window.matchMedia?.('(any-pointer: coarse)');
+      const hasTouch = () => navigator.maxTouchPoints > 0 || !!coarse?.matches;
+      this.touchDetected = hasTouch();
+      const enableTouch = () => {
+        if (this.touchDetected) return;
+        this.touchDetected = true;
+        this.emitStatus();
+      };
+      const detectTouch = () => {
+        if (hasTouch()) enableTouch();
+      };
+      window.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'touch') enableTouch();
+      }, true);
+      coarse?.addEventListener?.('change', detectTouch);
+      window.addEventListener('pageshow', detectTouch);
+      window.addEventListener('focus', detectTouch);
+      window.addEventListener('resize', detectTouch);
+
       window.addEventListener('keydown', (e) => {
         if (this.isTypingInInput(e.target)) return;
         opts?.onAnyUserGesture?.();
@@ -92,20 +117,15 @@ export class InputController {
         this.keys.delete(e.code);
       });
 
-      window.addEventListener('blur', () => {
-        this.keys.clear();
-        this.mouseFire = false;
-        this.touchLeft = false;
-        this.touchRight = false;
-        this.touchBrake = false;
-        this.touchFire = false;
-        this.touchBoost = false;
-        this.touchHorn = false;
-        this.digitalSteerSmoothed = 0;
-        this.resetStick();
+      window.addEventListener('blur', () => this.releaseInputs());
+      window.addEventListener('pagehide', () => this.releaseInputs());
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.releaseInputs();
+        else detectTouch();
       });
 
       window.addEventListener('gamepadconnected', (e) => {
+        this.gamepadBlocked = false;
         this.connectedGamepadName = e.gamepad.id;
         this.emitStatus();
       });
@@ -131,6 +151,15 @@ export class InputController {
 
   setAutoThrottle(enabled: boolean): void {
     this.autoGas = enabled;
+  }
+
+  releaseInputs(): void {
+    this.keys.clear();
+    this.mouseFire = false;
+    this.digitalSteerSmoothed = 0;
+    this.resetStick();
+    for (const release of this.releaseButton.values()) release();
+    this.releaseButton.clear();
   }
 
   bindCanvasMouseFire(canvas: HTMLCanvasElement, onGesture?: () => void): void {
@@ -171,17 +200,15 @@ export class InputController {
       hornBtn,
       onGesture,
     } = els;
-    const maxRadius = 46;
-
     // Anchored Direct Stick (360-deg screen-direction steering!)
     const updateStickFromEvent = (e: PointerEvent) => {
       const dx = e.clientX - this.stickOriginX;
       const dy = e.clientY - this.stickOriginY;
       const dist = Math.hypot(dx, dy);
-      const clamped = Math.min(dist, maxRadius);
+      const clamped = Math.min(dist, this.stickRadius);
       const ang = Math.atan2(dy, dx);
-      this.stickDx = dist > 2 ? (Math.cos(ang) * clamped) / maxRadius : 0;
-      this.stickDy = dist > 2 ? (Math.sin(ang) * clamped) / maxRadius : 0;
+      this.stickDx = dist > 2 ? (Math.cos(ang) * clamped) / this.stickRadius : 0;
+      this.stickDy = dist > 2 ? (Math.sin(ang) * clamped) / this.stickRadius : 0;
       this.touchVisual.dx = this.stickDx;
       this.touchVisual.dy = this.stickDy;
     };
@@ -191,43 +218,46 @@ export class InputController {
       onGesture?.();
       if (this.stickPointerId !== null) return;
       this.stickPointerId = e.pointerId;
-      stickBase.setPointerCapture(e.pointerId);
       const rect = stickBase.getBoundingClientRect();
+      this.stickRadius = Math.max(1, rect.width * 0.35);
       this.stickOriginX = rect.left + rect.width * 0.5;
       this.stickOriginY = rect.top + rect.height * 0.5;
       this.touchVisual.active = true;
       updateStickFromEvent(e);
     });
 
-    stickBase.addEventListener('pointermove', (e) => {
+    // Track fingers across the whole window, even when the browser drops capture
+    // or the control moves under a finger during a rotation.
+    window.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.stickPointerId) return;
       updateStickFromEvent(e);
-    });
+    }, true);
 
-    const releaseStick = (e: PointerEvent) => {
-      if (e.pointerId === this.stickPointerId) {
-        this.resetStick();
-      }
+    const releasePointer = (e: PointerEvent) => {
+      if (e.pointerId === this.stickPointerId) this.resetStick();
+      this.releaseButton.get(e.pointerId)?.();
+      this.releaseButton.delete(e.pointerId);
     };
-    stickBase.addEventListener('pointerup', releaseStick);
-    stickBase.addEventListener('pointercancel', releaseStick);
-    stickBase.addEventListener('lostpointercapture', releaseStick);
+    window.addEventListener('pointerup', releasePointer, true);
+    window.addEventListener('pointercancel', releasePointer, true);
+    window.addEventListener('lostpointercapture', releasePointer, true);
 
     const bindHoldBtn = (btn: HTMLElement, setter: (v: boolean) => void) => {
+      const fingers = new Set<number>();
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         onGesture?.();
-        btn.setPointerCapture(e.pointerId);
+        const id = e.pointerId;
+        fingers.add(id);
         btn.classList.add('is-pressed');
         setter(true);
+        this.releaseButton.set(id, () => {
+          fingers.delete(id);
+          if (fingers.size) return;
+          btn.classList.remove('is-pressed');
+          setter(false);
+        });
       });
-      const release = () => {
-        btn.classList.remove('is-pressed');
-        setter(false);
-      };
-      btn.addEventListener('pointerup', release);
-      btn.addEventListener('pointercancel', release);
-      btn.addEventListener('lostpointercapture', release);
     };
 
     bindHoldBtn(directBrakeBtn, (v) => {
@@ -260,9 +290,8 @@ export class InputController {
 
   async setSteerMode(mode: SteerMode): Promise<{ ok: boolean; message?: string }> {
     if (mode === 'direct' || mode === 'buttons') {
+      this.releaseInputs();
       this.steerMode = mode;
-      this.touchBrake = false;
-      this.resetStick();
       this.emitStatus();
       return { ok: true };
     }
@@ -286,6 +315,7 @@ export class InputController {
     }
 
     this.attachTiltListener();
+    this.releaseInputs();
     this.steerMode = 'tilt';
     this.calibrateTilt();
     this.emitStatus();
@@ -498,10 +528,17 @@ export class InputController {
   }
 
   private findActiveGamepad(): Gamepad | null {
-    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+    if (this.gamepadBlocked || typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
       return null;
     }
-    const pads = navigator.getGamepads();
+    let pads: (Gamepad | null)[];
+    try {
+      pads = navigator.getGamepads();
+    } catch (error) {
+      // Some browsers expose the API but block it under their permissions policy.
+      if (error instanceof DOMException && error.name === 'SecurityError') this.gamepadBlocked = true;
+      return null;
+    }
     for (const pad of pads) {
       if (pad && pad.connected) return pad;
     }

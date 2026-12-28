@@ -25,6 +25,12 @@ import { guestPairing, hostPairing } from './pairing.js';
 
 export type TransportMode = 'ws' | 'phone_host' | 'phone_guest';
 
+// A delayed snapshot can skip the entire wreck. Never carry motion across a
+// death, a driver change or a vehicle selection in the next lobby.
+function sameLife(a: CarState, b: CarState): boolean {
+  return a.alive && b.alive && a.id === b.id && a.deaths === b.deaths && a.carClass === b.carClass;
+}
+
 export interface NetworkCallbacks {
   onServerStatus: (online: boolean) => void;
   onRoomList: (rooms: RoomSummary[]) => void;
@@ -362,7 +368,7 @@ export class NetworkClient {
       return;
     }
 
-    if (!this.predictedCar || !serverCar.alive) {
+    if (!this.predictedCar || !sameLife(this.predictedCar, serverCar)) {
       this.predictedCar = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
       return;
     }
@@ -378,7 +384,6 @@ export class NetworkClient {
     }
     this.predictedCar.hp = serverCar.hp;
     this.predictedCar.maxHp = serverCar.maxHp;
-    this.predictedCar.carClass = serverCar.carClass;
     this.predictedCar.cosmetics = serverCar.cosmetics;
     this.predictedCar.repairing = serverCar.repairing;
     this.predictedCar.inRepairBay = serverCar.inRepairBay;
@@ -430,11 +435,11 @@ export class NetworkClient {
 
     const prevCarMap = new Map(prev.cars.map((c) => [c.id, c]));
     const cars: CarState[] = curr.cars.map((c) => {
-      if (c.id === this.playerId && this.predictedCar && curr.phase === 'racing') {
+      if (c.id === this.playerId && this.predictedCar && curr.phase === 'racing' && sameLife(this.predictedCar, c)) {
         return this.predictedCar;
       }
       const p = prevCarMap.get(c.id);
-      if (!p || !c.alive || !p.alive || Math.hypot(c.x - p.x, c.y - p.y) > 220) {
+      if (!p || !sameLife(p, c) || prev.arenaRound !== curr.arenaRound || Math.hypot(c.x - p.x, c.y - p.y) > 220) {
         return c;
       }
       const da = normalizeAngle(c.angle - p.angle);
@@ -545,7 +550,8 @@ export class NetworkClient {
       if (!serverCar) {
         this.predictedCar = null;
         this.pendingInputs = [];
-      } else if (!this.predictedCar || !serverCar.alive || state.phase !== 'racing') {
+      } else if (!this.predictedCar || !sameLife(this.predictedCar, serverCar) ||
+          state.phase !== 'racing' || this.prevState.arenaRound !== state.arenaRound) {
         this.predictedCar = { ...serverCar, orbitMissiles: [...serverCar.orbitMissiles] };
         this.pendingInputs = [];
       } else {

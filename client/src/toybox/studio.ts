@@ -241,7 +241,7 @@ export class ToyStudio {
     // Keep each driver's slot through wrecks to avoid rebuilding the other five instances.
     for (const [slot, car] of cars.entries()) {
       const model = this.place(car.carClass, car.color, slot);
-      if (!car.alive || !isVisible(car)) {
+      if (!isVisible(car)) {
         model.visible = false;
         continue;
       }
@@ -251,6 +251,10 @@ export class ToyStudio {
       const y = (ROWS - 1) / 2 - Math.floor(slot / COLS);
       model.position.set(x * SPAN, y * SPAN, 0).applyQuaternion(this.race.quaternion);
       model.position.y -= 0.85;
+      if (!car.alive) {
+        model.rotation.set(0, -car.angle, 0);
+        continue;
+      }
       const lean = Math.max(-1, Math.min(1, car.angularVel / 3)) * (car.carClass === 'bike' ? 0.4 : -0.075);
       const pitch = car.z > 0 ? Math.max(-0.4, Math.min(0.4, car.vz / 580)) : car.boosting ? 0.045 : 0;
       if (car.carClass === 'chariot') {

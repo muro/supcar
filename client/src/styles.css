@@ -512,6 +512,7 @@ li {
   text-shadow: 0 2px 4px #160f1cb3;
   position: absolute;
   inset: 0;
+  transform-origin: top left;
   z-index: 6;
   pointer-events: none;
   background:

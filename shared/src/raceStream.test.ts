@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  computeBotInput, createCarState, createInitialGameState, createSimContext, decodeInput,
+  CAR_PALETTE, computeBotInput, createCarState, createInitialGameState, createSimContext, decodeInput,
   DT, encodeInput, GAME_MODES, MAX_PLAYERS, RaceReader, RaceStream, resetCarsForMatch, TRACKS,
   type GameModeId, type PlayerInput, type RacePeer,
 } from './index.js';
@@ -37,6 +37,35 @@ function setup(mode: GameModeId = 'race', bots = 0) {
 }
 
 describe('Compact race updates', () => {
+  it('keeps each of six drivers in the same vehicle through wrecks, respawns and a resync', () => {
+    const { state, stream, reader, resync, batch } = setup();
+    state.phase = 'racing';
+    state.phaseTimer = 120;
+    const roster = state.cars.map((car, i) => {
+      car.color = CAR_PALETTE[i];
+      car.hp = 1;
+      state.mines.push({ id: 101 + i, ownerId: 'boss', x: car.x, y: car.y, armTimer: 0, ttl: 10 });
+      return { id: car.id, carClass: car.carClass, name: car.name, color: car.color, maxHp: car.maxHp };
+    });
+    reader.receive(stream.snapshot());
+    const check = (alive: boolean) => {
+      const packet = reader.receive(batch());
+      if (packet?.type !== 'state') throw new Error('Lost guest state');
+      const expected = roster.map(driver => ({ ...driver, alive, deaths: 1 }));
+      expect(state.cars).toMatchObject(expected);
+      expect(packet.state.cars).toMatchObject(expected);
+      state.events.length = 0;
+    };
+    check(false);
+    reader.receive(stream.snapshot());
+    for (let i = 0; i < 50 && !state.cars[0].alive; i++) {
+      if (!reader.receive(batch())) throw new Error('Lost guest during respawn');
+      state.events.length = 0;
+    }
+    check(true);
+    expect(resync).not.toHaveBeenCalled();
+  });
+
   it('sends all buttons, signed axes and a full input number in seven bytes', () => {
     const input = { seq: 70001, steer: -0.73, throttle: 0.413, fire: true, boost: false, horn: true };
     const data = encodeInput(input);

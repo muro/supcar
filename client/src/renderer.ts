@@ -1,6 +1,7 @@
 import type { ToyStudio } from './toybox/studio.js';
 import {
   BossState,
+  CAR_CLASSES,
   CAR_LENGTH,
   CAR_PALETTE,
   CAR_WIDTH,
@@ -639,7 +640,7 @@ export class GameRenderer {
       // 8. Cars (sorted by jump height z!)
       const visible = (car: CarState) => inView(car.x, car.y, 128 + car.z);
       this.studio?.prepareRace(state.cars, visible);
-      const sortedCars = state.cars.filter(visible).sort((a, b) => a.z - b.z);
+      const sortedCars = state.cars.filter(visible).sort((a, b) => Number(a.alive) - Number(b.alive) || a.z - b.z);
       for (const car of sortedCars) {
         const isLocal = car.id === localPlayerId;
         const isBounty = state.bountyCarId === car.id;
@@ -762,6 +763,12 @@ export class GameRenderer {
 
     // 12. Keep particles visible at small scales.
     this.updateAndDrawParticles(ctx, fxDt, cam.zoom);
+    // Always put the driver's marker above the pile-up, even through a wreck.
+    if (localCar && !localCar.eliminated) {
+      const returning = state?.phase === 'racing' && state.config.mode !== 'sumo' &&
+        (!localCar.alive || (localCar.deaths > 0 && localCar.shieldTimer > 0));
+      this.drawDriverMarker(ctx, localCar, cam.zoom, returning);
+    }
 
     ctx.restore();
 
@@ -1988,6 +1995,37 @@ export class GameRenderer {
     return true;
   }
 
+  private drawDriverMarker(ctx: CanvasRenderingContext2D, car: CarState, zoom: number, returning: boolean) {
+    const z = car.alive ? car.z : 0;
+    ctx.save();
+    ctx.translate(car.x, car.y - z * 0.85 - 20 - 10 * Math.abs(Math.sin(car.angle)));
+    const scale = 1 / Math.max(0.55, Math.min(1.4, zoom));
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffc344';
+    ctx.strokeStyle = '#171821';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-6, -7);
+    ctx.lineTo(6, -7);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (returning) {
+      const label = car.alive ? 'YOU · ' + CAR_CLASSES[car.carClass].label.toUpperCase() : 'YOU';
+      ctx.font = '800 11px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      const width = ctx.measureText(label).width + 14;
+      ctx.fillStyle = '#171821';
+      ctx.beginPath();
+      ctx.roundRect(-width / 2, -25, width, 17, 4);
+      ctx.fill();
+      ctx.fillStyle = '#ffc344';
+      ctx.fillText(label, 0, -13);
+    }
+    ctx.restore();
+  }
+
   private drawCar(
     ctx: CanvasRenderingContext2D,
     car: CarState,
@@ -1998,26 +2036,12 @@ export class GameRenderer {
     nowSec: number,
     hitFlashAlpha = 0
   ): void {
-    if (!car.alive) {
-      ctx.save();
-      ctx.translate(car.x, car.y);
-      ctx.rotate(car.angle);
-      ctx.fillStyle = '#1f2329';
-      ctx.beginPath();
-      ctx.roundRect(-CAR_LENGTH / 2, -CAR_WIDTH / 2, CAR_LENGTH, CAR_WIDTH, 5);
-      ctx.fill();
-      ctx.strokeStyle = '#ff595e';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-
-    const jumpScale = 1 + car.z * 0.0085;
+    const z = car.alive ? car.z : 0;
+    const jumpScale = 1 + z * 0.0085;
     const [shx, shy] = rally.shadowOffset;
-    const shadowX = shx + car.z * 0.65;
-    const lift = car.z * 0.5;
-    const shadowY = shy + car.z * 0.65 - lift;
+    const shadowX = shx + z * 0.65;
+    const lift = z * 0.5;
+    const shadowY = shy + z * 0.65 - lift;
     const isHeavy = car.carClass === 'heavy';
     const isLight = car.carClass === 'light';
     const isBike = car.carClass === 'bike';
@@ -2039,9 +2063,10 @@ export class GameRenderer {
     ctx.translate(car.x, car.y - lift);
     ctx.scale(jumpScale, jumpScale);
     ctx.rotate(car.angle);
+    if (!car.alive) ctx.globalAlpha = 0.65;
 
     // Supersonic Demolition Mach Cone & Contrails!
-    if (car.supersonic) {
+    if (car.alive && car.supersonic) {
       ctx.save();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
       ctx.lineWidth = 3.5;
@@ -2060,7 +2085,7 @@ export class GameRenderer {
     }
 
     // Slipstream / Slingshot wake ribbons!
-    if (car.drafting || car.slingshotTimer > 0) {
+    if (car.alive && (car.drafting || car.slingshotTimer > 0)) {
       ctx.strokeStyle = car.slingshotTimer > 0 ? '#ffd60a' : 'rgba(0, 245, 212, 0.7)';
       ctx.lineWidth = 2.5;
       for (const sy of [-carWid * 0.55, carWid * 0.55]) {
@@ -2072,7 +2097,7 @@ export class GameRenderer {
     }
 
     // Custom-colored Nitro / Slingshot Exhaust Flames!
-    if (car.boosting || car.slingshotTimer > 0) {
+    if (car.alive && (car.boosting || car.slingshotTimer > 0)) {
       const [outerCol, innerCol] = FLAME_PALETTE[car.cosmetics?.flameColor ?? 'classic'];
       const fl = 14 + Math.random() * 14;
       ctx.fillStyle = outerCol;
@@ -2214,6 +2239,25 @@ export class GameRenderer {
       }
     }
 
+    if (!car.alive) {
+      // Keep the actual body and paint visible under the damage mark.
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#191718a8';
+      ctx.beginPath();
+      ctx.arc(0, 0, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffb495';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-4, -4);
+      ctx.lineTo(4, 4);
+      ctx.moveTo(4, -4);
+      ctx.lineTo(-4, 4);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     if (isBike) {
       // HUGE animated side bat/machete cleave slash arc!
       if (car.meleeSwingTimer > 0) {
@@ -2323,18 +2367,6 @@ export class GameRenderer {
 
     // Mode badges: Hot-Fuse Bomb, Vault Crown, Most-Wanted Bounty, Nemesis, Sumo Knockback %!
     const topY = car.y - lift - 32 - 10 * Math.abs(Math.sin(car.angle)) - car.z * 0.35;
-    if (isLocal) {
-      ctx.fillStyle = '#ffc344';
-      ctx.strokeStyle = '#171821';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(car.x - 6, topY + 6);
-      ctx.lineTo(car.x + 6, topY + 6);
-      ctx.lineTo(car.x, topY + 12);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    }
     const badgeY = state.config.mode === 'sumo' ? topY - 22 : topY - 17;
 
     if (car.hasBomb) {
