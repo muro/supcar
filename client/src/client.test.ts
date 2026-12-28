@@ -237,10 +237,12 @@ describe('SUPCAR client systems', () => {
     ]) expect(() => unpackSdpSignal(pack(invalid))).toThrow();
   });
 
-  it('starts a five-player race after four overlapping phone invites, with no bots', async () => {
+  function phoneLobby() {
     const channels: EventTarget[] = [];
     const sent: (string | ArrayBuffer)[][] = [];
+    const peers: Peer[] = [];
     class Peer extends EventTarget {
+      constructor() { super(); peers.push(this); }
       iceGatheringState = 'complete';
       localDescription = { sdp: [
         'a=ice-ufrag:AbCd',
@@ -261,7 +263,7 @@ describe('SUPCAR client systems', () => {
       createOffer() { return this.localDescription; }
       setLocalDescription() {}
       setRemoteDescription() {}
-      close() {}
+      close = vi.fn();
     }
     vi.stubGlobal('RTCPeerConnection', Peer);
     const host = new PhoneHostEngine({
@@ -269,6 +271,44 @@ describe('SUPCAR client systems', () => {
       config: { mode: 'race', trackId: 'amiga_circuit', weather: 'clear', botCount: 0, isPublic: false },
       onLocalUpdate: vi.fn(),
     });
+    return { host, channels, sent, peers };
+  }
+
+  it.each(['qr', 'code'])('accepts the last player while a %s invite is unused, without admitting a seventh', async unused => {
+    const { host, channels, sent, peers } = phoneLobby();
+    try {
+      const open = (i: number) => {
+        channels[i].dispatchEvent(new Event('open'));
+        const data = JSON.stringify({ type: 'join_room', code: 'WIFI', name: 'Guest ' + i, color: '#ff3b30' });
+        channels[i].dispatchEvent(new MessageEvent('message', { data }));
+      };
+      for (let i = 0; i < 4; i++) {
+        await host.createInviteCode('guest' + i);
+        open(i);
+      }
+      await host.createInviteCode(unused);
+      await host.createInviteCode(unused === 'qr' ? 'code' : 'qr');
+      open(5);
+      expect(host.state.cars).toHaveLength(6);
+      expect(host.state.cars.at(-1)?.name).toBe('GUEST 5');
+      open(4); // A late channel cannot claim the same seat.
+      expect(host.connectedPeerCount).toBe(5);
+      expect(peers[4].close).toHaveBeenCalledOnce();
+      expect(sent[4]).toHaveLength(0);
+      await expect(host.createInviteCode('extra')).rejects.toThrow(/Lobby full/);
+      channels[5].dispatchEvent(new Event('close'));
+      await host.createInviteCode('replacement');
+      open(6);
+      expect(host.state.cars).toHaveLength(6);
+      expect(host.state.cars.at(-1)?.name).toBe('GUEST 6');
+    } finally {
+      host.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('starts a five-player race after four overlapping phone invites, with no bots', async () => {
+    const { host, channels, sent } = phoneLobby();
     try {
       const guests = ['Anna', 'Ben', 'Cleo', 'Dan'];
       const offers = await Promise.all(guests.map(name => host.createInviteCode(name)));

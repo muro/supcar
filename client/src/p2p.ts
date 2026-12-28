@@ -245,8 +245,13 @@ export class PhoneHostEngine extends HostedRace {
    */
   async createInviteCode(key = 'qr', online?: OnlineInvite): Promise<string> {
     this.cancelInvite(key);
-    if (this.peers.size + this.pending.size >= MAX_PLAYERS - 1) {
+    if (this.peers.size >= MAX_PLAYERS - 1) {
       throw new Error('Lobby full. A maximum of six phones can race.');
+    }
+    // Allow five simultaneous code requests plus the host's offline QR.
+    // Offers limit work in progress, but only open channels take seats.
+    if (this.pending.size >= MAX_PLAYERS) {
+      throw new Error('Too many phones connecting. Try again in a moment.');
     }
 
     const peerId = `p2p_${++this.peerCounter}`;
@@ -259,6 +264,11 @@ export class PhoneHostEngine extends HostedRace {
 
     dc.addEventListener('open', () => {
       if (this.pending.get(key) !== slot) return;
+      // Two guests can answer offers for the last seat at the same time.
+      if (this.peers.size >= MAX_PLAYERS - 1) {
+        this.cancelInvite(key);
+        return;
+      }
       this.pending.delete(key);
       slot.connected = true;
       this.peers.set(peerId, slot);
@@ -379,6 +389,10 @@ export class PhoneGuestPeer {
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
   private onClose: () => void;
+
+  get connected(): boolean {
+    return this.dc?.readyState === 'open';
+  }
 
   constructor(opts: {
     onMessage: (msg: ServerMessage) => void;

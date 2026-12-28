@@ -123,9 +123,14 @@ export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (mess
     close();
     onError(message);
   }
-  socket.onclose = event => fail(event.code === 4004 ? 'Direct connection failed and the relay is unavailable. Try the same Wi-Fi.'
-    : event.code === 4003 ? 'The lobby is full or the host is unavailable.'
-    : 'Code unavailable. Check the code, internet connection and host lobby.');
+  socket.onclose = event => {
+    // Starting the race closes the lobby code before a slow guest may receive
+    // the roster. Keep the game channel and its join timeout until room_joined.
+    if (guest.connected) return;
+    fail(event.code === 4004 ? 'Direct connection failed and the relay is unavailable. Try the same Wi-Fi.'
+      : event.code === 4003 ? 'The lobby is full or the host is unavailable.'
+      : 'Code unavailable. Check the code, internet connection and host lobby.');
+  };
   socket.onmessage = async event => {
     try {
       const msg = JSON.parse(event.data);

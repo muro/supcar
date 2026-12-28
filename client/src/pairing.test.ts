@@ -11,6 +11,44 @@ describe('Wi-Fi-only phone pairing', () => {
     vi.useRealTimers();
   });
 
+  function startGuest(connected: boolean) {
+    vi.useFakeTimers();
+    const location = new URL('https://aidistillery.dev/supcar/');
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { location });
+    const socket = { onclose: null as null | ((event: { code: number }) => void), close: vi.fn() };
+    vi.stubGlobal('WebSocket', class { constructor() { return socket; } });
+    const onError = vi.fn();
+    const guest = { connected } as PhoneGuestPeer;
+    const stop = guestPairing('ABCDEF', guest, onError, vi.fn());
+    return { socket, onError, stop };
+  }
+
+  it('keeps an open game channel while the first roster is in flight and the host starts', () => {
+    const { socket, onError, stop } = startGuest(true);
+    socket.onclose!({ code: 4001 });
+    vi.advanceTimersByTime(1500);
+    expect(onError).not.toHaveBeenCalled();
+    stop(); // The guest received the roster.
+    vi.advanceTimersByTime(35000);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('still times out if a connected guest never gets a roster', () => {
+    const { socket, onError } = startGuest(true);
+    socket.onclose!({ code: 4001 });
+    vi.advanceTimersByTime(35000);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Could not reach the host'));
+  });
+
+  it('reports a closed code immediately when the game channel never opened', () => {
+    const { socket, onError } = startGuest(false);
+    socket.onclose!({ code: 4001 });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Code unavailable'));
+    vi.advanceTimersByTime(35000);
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it('keeps lobby codes but never upgrades a local join to internet play', async () => {
     vi.useFakeTimers();
     const location = new URL('https://aidistillery.dev/supcar/');

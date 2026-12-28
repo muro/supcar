@@ -17,6 +17,7 @@ import {
   GameModeId,
   GameState,
   LanInfo,
+  MAX_PLAYERS,
   MG_LOCK_DELAY,
   RECOVERY_NITRO_COST,
   RoomSummary,
@@ -765,6 +766,7 @@ function bootstrap(): void {
     },
     onPeerCountChange: (count) => {
       if (net.mode === 'phone_host') {
+        if (count >= MAX_PLAYERS - 1 && p2pDialog.open) p2pDialog.close();
         p2pStatus.textContent =
           count > 0 ? `${count} phone(s) linked!` : '';
         if (net.latestState) syncScreens(net.latestState);
