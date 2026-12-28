@@ -243,21 +243,30 @@ export class NetworkClient {
       this.callbacks.onError('This browser cannot connect phones directly. Open SUPCAR in a current version of Chrome or Safari.');
       return;
     }
-    try {
-      const guest = this.createGuest(name, color, carClass, cosmetics);
-      this.stopPairing = guestPairing(code, guest, message => {
-        if (guest === this.phoneGuest) {
-          this.leaveSession();
-          this.callbacks.onError(message);
-        }
-      }, this.callbacks.onPairingStatus);
-    } catch {
-      this.leaveSession();
-      this.callbacks.onError('Phone pairing is unavailable in this browser.');
-    }
+    const connect = (retry: boolean) => {
+      try {
+        // A fresh code exchange gets new addresses and ports. On the second
+        // attempt, keep steering on the same reliable channel as the race.
+        const guest = this.createGuest(name, color, carClass, cosmetics,
+          retry ? { steeringChannel: false } : { retry: () => connect(true) });
+        this.stopPairing = guestPairing(code, guest, message => {
+          if (guest === this.phoneGuest) {
+            this.leaveSession();
+            this.callbacks.onError(message);
+          }
+        }, this.callbacks.onPairingStatus);
+      } catch {
+        this.leaveSession();
+        this.callbacks.onError('Phone pairing is unavailable in this browser.');
+      }
+    };
+    connect(false);
   }
 
-  private createGuest(name: string, color: string, carClass?: CarClassId, cosmetics?: Partial<CosmeticLoadout>) {
+  private createGuest(
+    name: string, color: string, carClass?: CarClassId, cosmetics?: Partial<CosmeticLoadout>,
+    options: { retry?: () => void; steeringChannel?: boolean } = {},
+  ) {
     this.leaveSession();
     this.mode = 'phone_guest';
     this.seenEventId = 0;
@@ -270,16 +279,29 @@ export class NetworkClient {
       },
       onOpen: () => {
         this.callbacks.onPairingStatus('Connected to the host. Waiting for the player list…');
-        guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics });
+        guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics, steeringChannel: options.steeringChannel });
       },
-      onClose: () => {
-        if (this.phoneGuest === guest) {
-          const joined = Boolean(this.latestState);
-          this.leaveSession();
-          this.callbacks.onError(joined
-            ? 'Lost the host connection. Keep both phones on the same Wi-Fi and rejoin from the lobby.'
-            : 'The connection closed before you joined. Check that both phones are on the same Wi-Fi and try again.');
+      onClose: reason => {
+        if (this.phoneGuest !== guest) return;
+        const joined = Boolean(this.latestState);
+        if (!joined && options.retry) {
+          this.closePairing();
+          guest.close();
+          // Give the host time to release the old connection. Dismissing the
+          // join dialog or switching sessions also cancels this pending retry.
+          const timer = setTimeout(options.retry, 1000);
+          this.stopPairing = () => clearTimeout(timer);
+          this.callbacks.onPairingStatus('Connection interrupted. Retrying once…');
+          return;
         }
+        this.leaveSession();
+        if (joined) return this.callbacks.onError('Lost the host connection. Keep both phones on the same Wi-Fi and rejoin from the lobby.');
+        const problems = {
+          wifi: 'The phones could not reach each other over Wi-Fi. Check local network access and try a non-guest Wi-Fi network.',
+          setup: 'The browser could not finish setting up the connection. Open SUPCAR directly in Chrome or Safari and try again.',
+          channel: 'The game connection closed before the player list arrived. Ask the host to keep the lobby open and check for a free seat.',
+        };
+        this.callbacks.onError(problems[reason]);
       },
     });
 

@@ -422,6 +422,8 @@ export class PhoneHostEngine extends HostedRace {
   }
 }
 
+type PhoneFailure = 'wifi' | 'setup' | 'channel';
+
 /**
  * Step 2 (Guest Phone): Accepts Host Phone's invite code, returns a short Answer code
  * to show back to the Host Phone, and connects straight over local Wi-Fi WebRTC DataChannel.
@@ -434,7 +436,7 @@ export class PhoneGuestPeer {
   private readonly schedule = new InputSchedule();
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
-  private onClose: () => void;
+  private onClose: (reason: PhoneFailure) => void;
 
   get connected(): boolean {
     return this.dc?.readyState === 'open';
@@ -443,7 +445,7 @@ export class PhoneGuestPeer {
   constructor(opts: {
     onMessage: (msg: ServerMessage) => void;
     onOpen: () => void;
-    onClose: () => void;
+    onClose: (reason: PhoneFailure) => void;
   }) {
     this.onMessage = opts.onMessage;
     this.onOpen = opts.onOpen;
@@ -453,6 +455,10 @@ export class PhoneGuestPeer {
   private connect(online?: OnlineInvite) {
     this.close();
     const pc = this.pc = new RTCPeerConnection(iceConfig(online));
+    const connectionLost = () => {
+      if (this.pc !== pc) return;
+      this.onClose(pc.iceConnectionState === 'failed' ? 'wifi' : this.dc ? 'channel' : 'setup');
+    };
     pc.addEventListener('datachannel', (ev) => {
       if (this.pc !== pc) return;
       if (ev.channel.label === STEERING_CHANNEL) {
@@ -462,12 +468,14 @@ export class PhoneGuestPeer {
       if (ev.channel.label !== 'supcar') return;
       this.dc = ev.channel;
       this.dc.binaryType = 'arraybuffer';
-      this.dc.addEventListener('open', () => {
-        if (this.pc === pc) this.onOpen();
-      });
-      this.dc.addEventListener('close', () => {
-        if (this.pc === pc) this.onClose();
-      });
+      let opened = false;
+      const open = () => {
+        if (this.pc !== pc || opened) return;
+        opened = true;
+        this.onOpen();
+      };
+      this.dc.addEventListener('open', open);
+      this.dc.addEventListener('close', connectionLost);
       this.dc.addEventListener('message', (msgEv) => {
         if (this.pc !== pc) return;
         try {
@@ -480,13 +488,18 @@ export class PhoneGuestPeer {
           // ignore
         }
       });
+      // Some browsers deliver a channel that is already open.
+      if (this.dc.readyState === 'open') open();
     });
 
-    pc.addEventListener('connectionstatechange', () => {
+    const checkConnection = () => {
       // During the first online attempt the host can still offer a relay.
       if (this.pc !== pc || (online && !online.relay && !this.dc)) return;
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.onClose();
-    });
+      // A temporary disconnect can recover without restarting the join.
+      if (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed' || pc.connectionState === 'closed') connectionLost();
+    };
+    pc.addEventListener('iceconnectionstatechange', checkConnection);
+    pc.addEventListener('connectionstatechange', checkConnection);
     return pc;
   }
 
@@ -519,7 +532,7 @@ export class PhoneGuestPeer {
           this.steering.send(encodeInput(msg.input));
         } else this.dc.send(encodeInput(msg.input));
       } else if (msg.type === 'join_room') {
-        this.dc.send(JSON.stringify({ ...msg, stream: RACE_STREAM, steeringChannel: true }));
+        this.dc.send(JSON.stringify({ ...msg, stream: RACE_STREAM, steeringChannel: msg.steeringChannel ?? true }));
       } else this.dc.send(JSON.stringify(msg));
     }
   }

@@ -4,6 +4,7 @@ import {
   stepSingleCarMovement, TRACKS, type ClientMessage, type ServerMessage,
 } from '@supcar/shared';
 import { NetworkClient } from './network.js';
+import { packSdpSignal } from './p2p.js';
 import { loadGarageProfile, RoomRewards } from './cosmetics.js';
 
 function racing() {
@@ -24,6 +25,7 @@ function client() {
     static OPEN = 1;
     static CONNECTING = 0;
     readyState = 1;
+    onmessage?: (event: MessageEvent) => Promise<void>;
     sent: ClientMessage[] = [];
     constructor() { super(); sockets.push(this); }
     send(data: string) { this.sent.push(JSON.parse(data)); }
@@ -53,6 +55,125 @@ afterEach(() => {
 });
 
 describe('Guest driving and room recovery', () => {
+  function joiningByCode() {
+    const { net, cb, sockets, joined } = client();
+    vi.stubGlobal('location', window.location);
+    const sdp = [
+      'a=ice-ufrag:AbCd', 'a=ice-pwd:testPassword',
+      'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+      'a=candidate:1 1 udp 100 phone.local 3333 typ host',
+    ].join('\r\n');
+    const peers: Peer[] = [];
+    class Peer extends EventTarget {
+      iceGatheringState = 'complete';
+      iceConnectionState = 'checking';
+      connectionState = 'connecting';
+      localDescription = { sdp };
+      constructor() { super(); peers.push(this); }
+      setLocalDescription() {}
+      setRemoteDescription() {}
+      createAnswer() { return this.localDescription; }
+      close = vi.fn();
+      fail() {
+        this.iceConnectionState = this.connectionState = 'failed';
+        this.dispatchEvent(new Event('connectionstatechange'));
+      }
+      open() {
+        const channel = Object.assign(new EventTarget(), {
+          label: 'supcar', readyState: 'open', send: vi.fn(), close: vi.fn(),
+        });
+        this.dispatchEvent(Object.assign(new Event('datachannel'), { channel }));
+        channel.dispatchEvent(new Event('open'));
+        return channel;
+      }
+    }
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    net.joinPhoneCode('ABCDEF', 'Sky', '#ffffff', 'heavy', {});
+    const offer = async () => {
+      const data = JSON.stringify({ type: 'offer', signal: packSdpSignal('offer', sdp) });
+      await sockets.at(-1)!.onmessage!(new MessageEvent('message', { data }));
+      return peers.at(-1)!;
+    };
+    return { net, cb, sockets, offer, joined };
+  }
+
+  it('retries a failed phone join once and sends just one join on an already-open channel', async () => {
+    const { net, cb, sockets, offer, joined } = joiningByCode();
+    const first = await offer();
+    first.fail();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(cb.onError).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(3); // LAN, first code attempt, retry.
+    const second = await offer();
+    first.fail();
+    const channel = second.open();
+    expect(channel.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(channel.send.mock.calls[0][0])).toMatchObject({
+      type: 'join_room', name: 'Sky', carClass: 'heavy', steeringChannel: false,
+    });
+    channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(joined) }));
+    vi.advanceTimersByTime(40000);
+    expect(net.latestState?.roomCode).toBe(joined.roomCode);
+    expect(cb.onError).not.toHaveBeenCalled();
+    second.fail();
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(3);
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Lost the host'));
+  });
+
+  it('does not restart a cancelled phone join', async () => {
+    const { net, cb, sockets, offer } = joiningByCode();
+    (await offer()).fail();
+    net.leaveSession();
+    vi.advanceTimersByTime(40000);
+    expect(sockets).toHaveLength(2);
+    expect(cb.onError).not.toHaveBeenCalled();
+  });
+
+  it('recovers when only the Wi-Fi connection reports failure, ignoring a temporary disconnect', async () => {
+    const { sockets, offer } = joiningByCode();
+    const peer = await offer();
+    peer.iceConnectionState = 'disconnected';
+    peer.dispatchEvent(new Event('iceconnectionstatechange'));
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(2);
+    peer.iceConnectionState = 'failed';
+    peer.dispatchEvent(new Event('iceconnectionstatechange'));
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it('reports an unreachable Wi-Fi peer after the last attempt and stops', async () => {
+    const { cb, sockets, offer } = joiningByCode();
+    (await offer()).fail();
+    vi.advanceTimersByTime(1000);
+    (await offer()).fail();
+    vi.advanceTimersByTime(40000);
+    expect(sockets).toHaveLength(3);
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('over Wi-Fi'));
+  });
+
+  it('distinguishes a dropped game channel from a browser setup failure', async () => {
+    const { cb, offer } = joiningByCode();
+    (await offer()).open().dispatchEvent(new Event('close'));
+    vi.advanceTimersByTime(1000);
+    const peer = await offer();
+    peer.open().dispatchEvent(new Event('close'));
+    peer.fail();
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('before the player list'));
+  });
+
+  it('explains when the browser cannot finish setting up a connection', async () => {
+    const { cb, offer } = joiningByCode();
+    (await offer()).fail();
+    vi.advanceTimersByTime(1000);
+    const peer = await offer();
+    peer.connectionState = 'failed';
+    peer.dispatchEvent(new Event('connectionstatechange'));
+    expect(cb.onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('browser'));
+  });
+
   it('snaps a returning driver to the host position even when a bike is next to the wreck', () => {
     const { net, state, sockets } = client();
     const car = state.cars[0];
