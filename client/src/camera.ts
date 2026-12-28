@@ -190,7 +190,7 @@ function applyCameraShake(cam: CameraState, safeDt: number): void {
   cam.actionHeat = Math.max(0, cam.actionHeat - safeDt * 0.7);
   if (cam.shake > 0.1) {
     cam.shake = Math.max(0, cam.shake - safeDt * 28);
-    const mag = cam.shake;
+    const mag = cam.shake * 0.75; // Scale movement without shortening the shake.
     cam.shakeX = (Math.random() * 2 - 1) * mag;
     cam.shakeY = (Math.random() * 2 - 1) * mag;
   } else {
