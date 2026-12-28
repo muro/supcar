@@ -234,6 +234,8 @@ describe('SUPCAR client systems', () => {
     for (const invalid of [
       { u: 'foo\r\na=extra' }, { p: ['abc'] }, { f: 'short' }, { c: null },
       { c: ['phone.local:65536'] }, { c: ['invalid address:1234'] }, { c: Array(4).fill('a:1') },
+      { extra: 'not a list' }, { extra: [123] }, { extra: ['phone.local:0'] },
+      { extra: ['phone.local:5000\r\na=extra'] },
     ]) expect(() => unpackSdpSignal(pack(invalid))).toThrow();
   });
 

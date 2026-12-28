@@ -132,12 +132,15 @@ function totalDataCodewords(spec: QrVersionSpec): number {
   return spec.groups.reduce((sum, g) => sum + g.count * g.dataCodewords, 0);
 }
 
+function byteCapacity(spec: QrVersionSpec): number {
+  return totalDataCodewords(spec) - (spec.version >= 10 ? 3 : 2);
+}
+
+export const MAX_QR_BYTES = byteCapacity(VERSION_SPECS[VERSION_SPECS.length - 1]);
+
 export function generateQrMatrix(text: string): boolean[][] {
   const bytes = Array.from(new TextEncoder().encode(text));
-  const spec = VERSION_SPECS.find((v) => {
-    const headerBytes = v.version >= 10 ? 3 : 2;
-    return bytes.length + headerBytes <= totalDataCodewords(v);
-  });
+  const spec = VERSION_SPECS.find(v => bytes.length <= byteCapacity(v));
   if (!spec) {
     throw new Error(`QR payload too long (${bytes.length} bytes)`);
   }

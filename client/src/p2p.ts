@@ -1,4 +1,5 @@
 import { iceConfig, type OnlineInvite } from './ice.js';
+import { MAX_QR_BYTES } from './qr.js';
 import { INTERNET_PLAY } from '../../pairing/mode.js';
 import {
   decodeInput, encodeInput, HostedRace, InputSchedule, MAX_PLAYERS, RACE_STREAM, RaceReader, TICK_RATE,
@@ -7,6 +8,15 @@ import {
 } from '@supcar/shared';
 
 const STEERING_CHANNEL = 'supcar-steering';
+const LOCAL_BODY_LIMIT = 1024; // SC1 body accepted by pairing/worker.mjs
+const LEGACY_ADDRESSES = 3;
+type InviteTransport = 'qr' | 'code';
+
+export class NoLocalAddressError extends Error {
+  constructor() {
+    super('Neither phone shared a local address. Check Wi-Fi and local network permissions on both phones, then try again.');
+  }
+}
 
 export interface CompactSignalPayload {
   t: 'o' | 'a';
@@ -14,6 +24,7 @@ export interface CompactSignalPayload {
   p: string; // ice-pwd
   f: string; // base64url of 32-byte sha-256 fingerprint
   c: string[]; // SC1 has address:port. SC2 prefixes the ICE type.
+  extra?: string[]; // Earlier SC1 readers reject more than three entries in c.
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -53,8 +64,26 @@ function isLocalHost(host: string): boolean {
   return /^(?:(?:10|127)\.\d+|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host);
 }
 
-// SC1 keeps offline QR invites compact. SC2 also carries public and relay candidates.
-export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = false): string {
+// Give each address range a chance before filling the QR with more addresses
+// from the same interface. Preserve the browser's order within each group.
+function localAddressOrder(entries: Set<string>): string[] {
+  const first: string[] = [], rest: string[] = [], loopback: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const host = entry.slice(0, entry.lastIndexOf(':')).toLowerCase();
+    if (host === '::1' || host.startsWith('127.')) {
+      loopback.push(entry);
+      continue;
+    }
+    const range = host.endsWith('.local') ? 'mdns'
+      : host.includes(':') ? host.split(':', 4).join(':') : host.split('.', 3).join('.');
+    (seen.has(range) ? rest : first).push(entry);
+    seen.add(range);
+  }
+  return [...first, ...rest, ...loopback];
+}
+
+export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = false, via: InviteTransport = 'qr'): string {
   online = INTERNET_PLAY && online;
   const uMatch = /a=ice-ufrag:([^\r\n]+)/.exec(sdp);
   const pMatch = /a=ice-pwd:([^\r\n]+)/.exec(sdp);
@@ -64,17 +93,16 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
     throw new Error('SDP is missing ICE or DTLS fingerprint parameters.');
   }
 
-  const candidates: string[] = [];
+  const candidates = new Set<string>();
   const candRegex = /a=candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(host|srflx|relay)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = candRegex.exec(sdp)) !== null) {
     const host = m[1];
     const port = m[2];
     const kind = m[3].toLowerCase();
-    if (!online && (kind !== 'host' || !isLocalHost(host) || (host.includes(':') && candidates.length >= 2))) continue;
-    const entry = (online ? kind + ' ' : '') + `${host}:${port}`;
-    if (!candidates.includes(entry)) candidates.push(entry);
-    if (candidates.length >= (online ? 16 : 3)) break;
+    if (!online && (kind !== 'host' || !isLocalHost(host))) continue;
+    candidates.add((online ? kind + ' ' : '') + `${host}:${port}`);
+    if (online && candidates.size >= 16) break;
   }
 
   const payload: CompactSignalPayload = {
@@ -82,11 +110,26 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
     u: uMatch[1].trim(),
     p: pMatch[1].trim(),
     f: hexFingerprintToB64(fMatch[1]),
-    c: candidates,
+    c: online ? [...candidates] : [],
   };
 
-  const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
-  return (online ? 'SC2.' : 'SC1.') + bytesToBase64Url(jsonBytes);
+  const encoder = new TextEncoder();
+  const encode = () => bytesToBase64Url(encoder.encode(JSON.stringify(payload)));
+  if (online) return 'SC2.' + encode();
+
+  // A lobby code has more space than a QR. A long name that won't fit
+  // shouldn't exclude a shorter Wi-Fi address that follows it.
+  const limit = via === 'qr' ? MAX_QR_BYTES - 'SC1.'.length : LOCAL_BODY_LIMIT;
+  let body = encode();
+  if (body.length > limit) throw new Error('Connection details are too long for this invite.');
+  for (const entry of localAddressOrder(candidates)) {
+    const list = payload.c.length < LEGACY_ADDRESSES ? payload.c : (payload.extra ??= []);
+    list.push(entry);
+    const next = encode();
+    if (next.length <= limit) body = next;
+    else list.pop();
+  }
+  return 'SC1.' + body;
 }
 
 export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
@@ -94,7 +137,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
   const online = trimmed.startsWith('SC2.');
   if (online && !INTERNET_PLAY) throw new Error('Connect to the same Wi-Fi and use a local invite.');
   const body = online || trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
-  if (body.length > (online ? 4096 : 1024) || !/^[A-Za-z0-9_-]+$/.test(body)) throw new Error('Invalid pairing data.');
+  if (body.length > (online ? 4096 : LOCAL_BODY_LIMIT) || !/^[A-Za-z0-9_-]+$/.test(body)) throw new Error('Invalid pairing data.');
   const jsonText = new TextDecoder().decode(base64UrlToBytes(body));
   const payload = JSON.parse(jsonText) as CompactSignalPayload;
 
@@ -104,13 +147,14 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
       typeof payload.u !== 'string' || !credential.test(payload.u) ||
       typeof payload.p !== 'string' || !credential.test(payload.p) ||
       typeof payload.f !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.f) ||
-      !Array.isArray(payload.c) || payload.c.length > (online ? 16 : 3)) {
+      !Array.isArray(payload.c) || payload.c.length > (online ? 16 : LEGACY_ADDRESSES) ||
+      (payload.extra !== undefined && (online || !Array.isArray(payload.extra)))) {
     throw new Error('Invalid pairing data.');
   }
 
   const fp = b64ToHexFingerprint(payload.f);
   const setup = payload.t === 'o' ? 'actpass' : 'active';
-  const candLines = payload.c.map((entry, idx) => {
+  const candLines = payload.c.concat(payload.extra ?? []).map((entry, idx) => {
     if (typeof entry !== 'string') throw new Error('Invalid candidate.');
     const kind = online ? entry.split(' ', 1)[0] : 'host';
     if (online) entry = entry.slice(kind.length + 1);
@@ -154,13 +198,15 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
   };
 }
 
-async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1800): Promise<void> {
+async function waitForIceGathering(pc: RTCPeerConnection): Promise<void> {
   if (pc.iceGatheringState === 'complete') return;
   await new Promise<void>((resolve) => {
+    // Allow a slow Wi-Fi interface as much time as the relay path. Most
+    // browsers finish earlier and resolve immediately on the complete event.
     const timer = setTimeout(() => {
       pc.removeEventListener('icegatheringstatechange', onState);
       resolve();
-    }, timeoutMs);
+    }, 4000);
     const onState = () => {
       if (pc.iceGatheringState === 'complete') {
         clearTimeout(timer);
@@ -305,11 +351,11 @@ export class PhoneHostEngine extends HostedRace {
 
     try {
       await pc.setLocalDescription(await pc.createOffer());
-      await waitForIceGathering(pc, online?.relay ? 4000 : 1800);
+      await waitForIceGathering(pc);
       if (!pc.localDescription?.sdp || this.pending.get(key) !== slot) {
         throw new Error('Could not gather local Wi-Fi connection info.');
       }
-      return packSdpSignal('offer', pc.localDescription.sdp, !!online);
+      return packSdpSignal('offer', pc.localDescription.sdp, !!online, key === 'qr' ? 'qr' : 'code');
     } catch (error) {
       if (this.pending.get(key) === slot) this.cancelInvite(key);
       throw error;
@@ -444,7 +490,7 @@ export class PhoneGuestPeer {
     return pc;
   }
 
-  async acceptInviteAndCreateAnswer(inviteCode: string, online?: OnlineInvite): Promise<string> {
+  async acceptInviteAndCreateAnswer(inviteCode: string, online?: OnlineInvite, via: InviteTransport = 'qr'): Promise<string> {
     const { type, sdp } = unpackSdpSignal(inviteCode);
     if (type !== 'offer') {
       throw new Error('Expected a Host invite code.');
@@ -452,9 +498,15 @@ export class PhoneGuestPeer {
     const pc = this.connect(online);
     await pc.setRemoteDescription({ type: 'offer', sdp });
     await pc.setLocalDescription(await pc.createAnswer());
-    await waitForIceGathering(pc, online?.relay ? 4000 : 1800);
+    await waitForIceGathering(pc);
     if (!pc.localDescription?.sdp || this.pc !== pc) throw new Error('Could not generate a reply.');
-    return packSdpSignal('answer', pc.localDescription.sdp, !!online);
+    const answer = packSdpSignal('answer', pc.localDescription.sdp, !!online, via);
+    // A connection can still start if only one side has a usable address.
+    if (!online && !sdp.includes('a=candidate:') && !unpackSdpSignal(answer).sdp.includes('a=candidate:')) {
+      this.close();
+      throw new NoLocalAddressError();
+    }
+    return answer;
   }
 
   send(msg: ClientMessage): void {

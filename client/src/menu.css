@@ -241,7 +241,7 @@
 #home-overlay .race-options button #track-outline { width: 3em; stroke-width: 6 }
 .net-status { gap: 0.7em; margin-left: auto; font-size: 0.82em }
 #home-overlay .net-status svg { color: #bdddac }
-#home-error { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); background: #77201d; z-index: 3 }
+#home-error { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); background: #77201d; z-index: 3; pointer-events: none }
 #race-dialog { inline-size: min(94dvw, 31rem); overflow-y: auto }
 #race-dialog > * { flex-shrink: 0 }
 #track-conditions { font: inherit; letter-spacing: inherit }
@@ -255,6 +255,7 @@
 
 /* Portrait phones and tablets stack the model between the title and play buttons. */
 @media (max-aspect-ratio: 1/1), (max-width: 640px) and (min-height: 545px) {
+  #home-error { bottom: 55%; width: min(90vw, 28rem) }
   #home-overlay {
     grid-template-rows: minmax(494px, 1fr) auto;
     background:

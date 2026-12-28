@@ -40,7 +40,7 @@ export interface NetworkCallbacks {
   onError: (message: string) => void;
   onPeerCountChange: (count: number) => void;
   onPairingStatus: (message: string, alert?: string) => void;
-  onPhoneCode: (code: string | null) => void;
+  onPhoneCode: (code: string | null, problem?: string) => void;
 }
 
 export class NetworkClient {
@@ -239,6 +239,10 @@ export class NetworkClient {
   }
 
   joinPhoneCode(code: string, name: string, color: string, carClass: CarClassId, cosmetics: Partial<CosmeticLoadout>): void {
+    if (typeof RTCPeerConnection === 'undefined') {
+      this.callbacks.onError('This browser cannot connect phones directly. Open SUPCAR in a current version of Chrome or Safari.');
+      return;
+    }
     try {
       const guest = this.createGuest(name, color, carClass, cosmetics);
       this.stopPairing = guestPairing(code, guest, message => {
@@ -265,12 +269,16 @@ export class NetworkClient {
         this.handleServerMessage(msg, 'phone_guest');
       },
       onOpen: () => {
+        this.callbacks.onPairingStatus('Connected to the host. Waiting for the player list…');
         guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics });
       },
       onClose: () => {
         if (this.phoneGuest === guest) {
+          const joined = Boolean(this.latestState);
           this.leaveSession();
-          this.callbacks.onError('Disconnected from host phone.');
+          this.callbacks.onError(joined
+            ? 'Lost the host connection. Keep both phones on the same Wi-Fi and rejoin from the lobby.'
+            : 'The connection closed before you joined. Check that both phones are on the same Wi-Fi and try again.');
         }
       },
     });

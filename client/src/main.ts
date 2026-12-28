@@ -183,6 +183,7 @@ function bootstrap(): void {
   const joinStatus = byId('join-status');
   const joinButton = byId<HTMLButtonElement>('btn-join-code');
   let phoneCode: string | null = '';
+  let phoneCodeProblem: string | undefined;
 
   const roomModeLabel = byId<HTMLElement>('room-mode-label');
   const roomCodeHeading = byId<HTMLElement>('room-code-heading');
@@ -565,9 +566,9 @@ function bootstrap(): void {
 
   const showError = (msg: string) => {
     joinError.textContent = msg;
-    joinError.hidden = !msg;
+    joinError.hidden = !msg || !joinDialog.open;
     homeError.textContent = msg;
-    homeError.hidden = !msg;
+    homeError.hidden = !msg || joinDialog.open || p2pDialog.open;
   };
 
   // Saved steering mode (default Direct Stick on phones so steering never flips upside-down)
@@ -709,16 +710,19 @@ function bootstrap(): void {
     },
     onRoomList: (rooms) => renderRoomList(rooms),
     onPairingStatus: (message, alert = '') => {
-      if (net.mode === 'phone_guest') joinStatus.textContent = message;
-      else {
+      if (net.mode === 'phone_guest') {
+        if (p2pDialog.open) p2pStatus.textContent = message;
+        else joinStatus.textContent = message;
+      } else {
         byId('phone-usage').textContent = message;
         byId('phone-details').hidden = !message;
         byId('phone-alert').textContent = alert;
         byId('phone-alert').hidden = !alert;
       }
     },
-    onPhoneCode: code => {
+    onPhoneCode: (code, problem) => {
       phoneCode = code;
+      phoneCodeProblem = problem;
       if (net.latestState?.phase === 'lobby') showPhoneCode();
     },
     onReconnecting: (active) => {
@@ -801,7 +805,7 @@ function bootstrap(): void {
     phoneInstructions.textContent = phoneCode
       ? 'Scan, open the link or enter the code within 10 minutes.'
       : phoneCode === null
-        ? 'Code unavailable. Retry online or use Offline QR on the same Wi-Fi.'
+        ? phoneCodeProblem ?? 'Code unavailable. Retry online or use Offline QR on the same Wi-Fi.'
         : 'Getting a lobby code…';
     phoneAction.hidden = phoneCode === '';
     phoneAction.textContent = phoneCode ? 'Copy code' : 'New code';

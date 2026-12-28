@@ -1,4 +1,4 @@
-import type { PhoneHostEngine, PhoneGuestPeer } from './p2p.js';
+import { NoLocalAddressError, type PhoneHostEngine, type PhoneGuestPeer } from './p2p.js';
 import { selectedRoute } from './ice.js';
 import { INTERNET_PLAY } from '../../pairing/mode.js';
 
@@ -15,7 +15,7 @@ function connect(code?: string): WebSocket {
 }
 
 // Each guest gets an independent direct attempt and at most one relay retry.
-export function hostPairing(host: PhoneHostEngine, showCode: (code: string | null) => void, showStatus: (message: string, alert?: string) => void) {
+export function hostPairing(host: PhoneHostEngine, showCode: (code: string | null, problem?: string) => void, showStatus: (message: string, alert?: string) => void) {
   const socket = connect();
   const pending = new Map<string, { timeout: Timer; online: boolean; retry?: Timer; relayed?: boolean }>();
   const opening = setTimeout(() => socket.close(), 8000);
@@ -43,9 +43,11 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
     for (const id of pending.keys()) cancel(id);
   }
 
-  socket.onclose = () => {
+  socket.onclose = event => {
     close();
-    showCode(null);
+    showCode(null, event.code === 4002
+      ? 'This code expired after 10 minutes. Tap New code to invite more players.'
+      : 'Lost the lobby code service. Check your internet connection or use Offline QR.');
   };
   socket.onmessage = async event => {
     const msg = JSON.parse(event.data);
@@ -111,9 +113,15 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
 export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (message: string) => void, showStatus: (message: string) => void) {
   const socket = connect(code);
   let relay: RTCIceServer | undefined;
-  const timer = setTimeout(() => fail(INTERNET_PLAY
-    ? 'Could not reach the host. Check the connection and try again.'
-    : 'Could not reach the host. Connect to the same Wi-Fi and try again.'), phoneTimeout);
+  let receivedOffer = false;
+  showStatus('Checking the lobby code…');
+  const timer = setTimeout(() => {
+    if (guest.connected) return fail('Connected, but the player list never arrived. Keep the game open on both phones and rejoin.');
+    if (!receivedOffer) return fail('The host did not respond. Ask them to keep the lobby open and share the current code.');
+    fail(INTERNET_PLAY
+      ? 'Could not reach the host. Check the connection and try again.'
+      : 'Code accepted, but the phones could not connect. Use the same Wi-Fi and avoid guest networks.');
+  }, phoneTimeout);
   function close() {
     clearTimeout(timer);
     socket.onmessage = socket.onclose = null;
@@ -127,9 +135,16 @@ export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (mess
     // Starting the race closes the lobby code before a slow guest may receive
     // the roster. Keep the game channel and its join timeout until room_joined.
     if (guest.connected) return;
-    fail(event.code === 4004 ? 'Direct connection failed and the relay is unavailable. Try the same Wi-Fi.'
-      : event.code === 4003 ? 'The lobby is full or the host is unavailable.'
-      : 'Code unavailable. Check the code, internet connection and host lobby.');
+    switch (event.code) {
+      case 4000: return fail('The pairing details were invalid. Reload the game on both phones and try a fresh code.');
+      case 4001: return fail('The host closed the lobby or started the race. Ask them to return to the lobby and share a new code.');
+      case 4002: return fail('This code expired after 10 minutes. Ask the host to tap New code.');
+      case 4003: return fail('The host could not accept you. The lobby may be full (6 players including the host).');
+      case 4004: return fail('Direct connection failed and the relay is unavailable. Try the same Wi-Fi.');
+      default: return fail(receivedOffer
+        ? 'Lost contact during pairing. Keep both phones online and try again.'
+        : 'Code unavailable. Check the current code and internet access on both phones, or use Offline QR.');
+    }
   };
   socket.onmessage = async event => {
     try {
@@ -140,12 +155,19 @@ export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (mess
         return;
       }
       if (msg.type !== 'offer') return;
+      receivedOffer = true;
       const online = msg.signal.startsWith('SC2.');
       if (online && !INTERNET_PLAY) return fail('Ask the host to start a new lobby on the same Wi-Fi.');
-      const signal = await guest.acceptInviteAndCreateAnswer(msg.signal, online ? { relay } : undefined);
+      if (!relay) showStatus(online ? 'Host found. Connecting…' : 'Code accepted. Connecting directly over Wi-Fi…');
+      const signal = await guest.acceptInviteAndCreateAnswer(msg.signal, online ? { relay } : undefined, 'code');
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'answer', signal }));
-    } catch {
-      fail('Pairing failed. Check your connection and try again.');
+    } catch (error) {
+      if (socket.onmessage === null) return; // The player cancelled while gathering addresses.
+      if (error instanceof NoLocalAddressError) return fail(error.message);
+      if (error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name)) {
+        return fail('The browser blocked the connection. Check local network permissions for this site and try again.');
+      }
+      fail('Could not use the host’s invite. Reload the game on both phones and try a fresh code.');
     }
   };
   return close;

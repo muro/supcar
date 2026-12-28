@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { guestPairing, hostPairing } from './pairing.js';
 import { iceConfig } from './ice.js';
-import { packSdpSignal, unpackSdpSignal, type PhoneGuestPeer, type PhoneHostEngine } from './p2p.js';
+import { packSdpSignal, unpackSdpSignal, PhoneGuestPeer, type PhoneHostEngine } from './p2p.js';
 
 vi.mock('../../pairing/mode.js', () => ({ INTERNET_PLAY: false }));
 
@@ -16,12 +16,18 @@ describe('Wi-Fi-only phone pairing', () => {
     const location = new URL('https://aidistillery.dev/supcar/');
     vi.stubGlobal('location', location);
     vi.stubGlobal('window', { location });
-    const socket = { onclose: null as null | ((event: { code: number }) => void), close: vi.fn() };
+    const socket = {
+      onclose: null as null | ((event: { code: number }) => void),
+      onmessage: null as null | ((event: { data: string }) => Promise<void>),
+      close: vi.fn(), send: vi.fn(), readyState: 1,
+    };
     vi.stubGlobal('WebSocket', class { constructor() { return socket; } });
     const onError = vi.fn();
-    const guest = { connected } as PhoneGuestPeer;
-    const stop = guestPairing('ABCDEF', guest, onError, vi.fn());
-    return { socket, onError, stop };
+    const status = vi.fn();
+    const answer = vi.fn().mockResolvedValue('SC1.answer');
+    const guest = { connected, acceptInviteAndCreateAnswer: answer } as unknown as PhoneGuestPeer;
+    const stop = guestPairing('ABCDEF', guest, onError, status);
+    return { socket, onError, stop, status, answer };
   }
 
   it('keeps an open game channel while the first roster is in flight and the host starts', () => {
@@ -38,15 +44,63 @@ describe('Wi-Fi-only phone pairing', () => {
     const { socket, onError } = startGuest(true);
     socket.onclose!({ code: 4001 });
     vi.advanceTimersByTime(35000);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Could not reach the host'));
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('player list'));
   });
 
-  it('reports a closed code immediately when the game channel never opened', () => {
+  it.each([
+    [4000, 'invalid'], [4001, 'started the race'], [4002, 'expired'],
+    [4003, 'full'], [4004, 'relay'], [1006, 'internet access'],
+  ] as const)('explains pairing failure %i once', (code, text) => {
     const { socket, onError } = startGuest(false);
-    socket.onclose!({ code: 4001 });
-    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Code unavailable'));
+    socket.onclose!({ code });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(text));
     vi.advanceTimersByTime(35000);
     expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes no reply from the host from a failed direct Wi-Fi connection', async () => {
+    const waiting = startGuest(false);
+    vi.advanceTimersByTime(35000);
+    expect(waiting.onError).toHaveBeenCalledWith(expect.stringContaining('host did not respond'));
+    const connecting = startGuest(false);
+    await connecting.socket.onmessage!({ data: JSON.stringify({ type: 'offer', signal: 'SC1.offer' }) });
+    expect(connecting.status).toHaveBeenLastCalledWith(expect.stringContaining('Code accepted'));
+    vi.advanceTimersByTime(35000);
+    expect(connecting.onError).toHaveBeenCalledWith(expect.stringContaining('same Wi-Fi'));
+  });
+
+  it('explains a denied network permission without displaying browser internals', async () => {
+    const { socket, onError, answer } = startGuest(false);
+    answer.mockRejectedValue(new DOMException('details', 'NotAllowedError'));
+    await socket.onmessage!({ data: JSON.stringify({ type: 'offer', signal: 'SC1.offer' }) });
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('permissions'));
+    expect(onError.mock.calls[0][0]).not.toContain('details');
+  });
+
+  it('only reports missing addresses if neither side has one to try', async () => {
+    const description = [
+      'a=ice-ufrag:AbCd', 'a=ice-pwd:superSecretIcePassword1234',
+      'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+      'a=candidate:1 1 udp 100 203.0.113.1 5555 typ host',
+    ].join('\r\n');
+    const local = description + '\r\na=candidate:2 1 udp 100 phone.local 5555 typ host';
+    let reply = description;
+    class Peer extends EventTarget {
+      iceGatheringState = 'complete';
+      localDescription = { sdp: reply };
+      setRemoteDescription() {}
+      createAnswer() { return this.localDescription; }
+      setLocalDescription() {}
+      close() {}
+    }
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    const guest = new PhoneGuestPeer({ onOpen: vi.fn(), onMessage: vi.fn(), onClose: vi.fn() });
+    const noAddress = packSdpSignal('offer', description);
+    await expect(guest.acceptInviteAndCreateAnswer(noAddress)).rejects.toThrow(/Neither phone/);
+    await expect(guest.acceptInviteAndCreateAnswer(packSdpSignal('offer', local))).resolves.toMatch(/^SC1\./);
+    reply = local;
+    await expect(guest.acceptInviteAndCreateAnswer(noAddress)).resolves.toMatch(/^SC1\./);
+    guest.close();
   });
 
   it('keeps lobby codes but never upgrades a local join to internet play', async () => {
@@ -78,7 +132,7 @@ describe('Wi-Fi-only phone pairing', () => {
     await hostSocket.receive({ type: 'join', id: '1', online: true });
     expect(host.createInviteCode).toHaveBeenCalledWith('1', undefined);
     await guestSocket.receive({ type: 'offer', signal: 'SC1.offer' });
-    expect(guest.acceptInviteAndCreateAnswer).toHaveBeenCalledWith('SC1.offer', undefined);
+    expect(guest.acceptInviteAndCreateAnswer).toHaveBeenCalledWith('SC1.offer', undefined, 'code');
     await hostSocket.receive({ type: 'answer', id: '1', signal: 'SC1.answer' });
     vi.advanceTimersByTime(5000);
     expect(hostSocket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'offer', id: '1', signal: 'SC1.offer' }));
@@ -87,7 +141,9 @@ describe('Wi-Fi-only phone pairing', () => {
     await guestSocket.receive({ type: 'offer', signal: 'SC2.offer' });
     expect(host.createInviteCode).toHaveBeenCalledTimes(1);
     expect(guest.acceptInviteAndCreateAnswer).toHaveBeenCalledTimes(1);
-    expect(status).not.toHaveBeenCalled();
+    expect(status.mock.calls.map(([message]) => message)).toEqual([
+      'Checking the lobby code…', 'Code accepted. Connecting directly over Wi-Fi…',
+    ]);
     stopGuest();
     stopHost();
   });
@@ -107,11 +163,13 @@ describe('Wi-Fi-only phone pairing', () => {
     const local = unpackSdpSignal(offer).sdp;
     expect(local).toContain('phone.local');
     expect(local).not.toMatch(/203\.0\.113|2001:db8/);
-    const reply = { t: 'a', u: 'AbCd', p: 'abc123', f: 'a'.repeat(43), c: ['203.0.113.1:1234', '192.168.1.2:4567'] };
+    const reply = { t: 'a', u: 'AbCd', p: 'abc123', f: 'a'.repeat(43), c: ['203.0.113.1:1234', '192.168.1.2:4567'],
+      extra: ['203.0.113.2:1234', '10.1.1.5:5432'] };
     const encoded = Buffer.from(JSON.stringify(reply)).toString('base64url');
     const answer = unpackSdpSignal('SC1.' + encoded).sdp;
-    expect(answer).not.toContain('203.0.113.1');
+    expect(answer).not.toContain('203.0.113.');
     expect(answer).toContain('192.168.1.2');
+    expect(answer).toContain('10.1.1.5');
     expect(() => unpackSdpSignal('SC2.' + encoded)).toThrow(/same Wi-Fi/);
   });
 });

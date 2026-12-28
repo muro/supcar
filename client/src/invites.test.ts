@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import jsQR from 'jsqr';
 import { generateQrMatrix } from './qr.js';
 import { inviteUrl, PUBLIC_GAME, readInvite, roomParam } from './invites.js';
+import { packSdpSignal, unpackSdpSignal } from './p2p.js';
 
 const lan = 'http://192.168.1.25:3000/';
 
@@ -20,6 +21,44 @@ function scan(text: string) {
 }
 
 describe('Lobby invitations', () => {
+  const signals = (hosts: string[]) => [
+    'a=ice-ufrag:AbCd', 'a=ice-pwd:superSecretIcePassword1234',
+    'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+    ...hosts.map((host, i) => `a=candidate:${i + 1} 1 udp 100 ${host} 54321 typ host`),
+  ].join('\r\n');
+
+  it.each(['offer', 'answer'] as const)('retains late Wi-Fi addresses in a local %s for both types of invite', type => {
+    const hosts = ['10.1.0.2', '10.1.0.3', '10.1.0.4', '192.168.1.15', 'fe80::1', 'phone.local'];
+    const sdp = signals([...hosts, '192.168.1.15', '203.0.113.4', '2001:db8::1']);
+    for (const via of ['code', 'qr'] as const) {
+      const signal = packSdpSignal(type, sdp, false, via);
+      const unpacked = unpackSdpSignal(signal);
+      expect(unpacked.type).toBe(type);
+      for (const host of hosts) expect(unpacked.sdp).toContain(` ${host} 54321 typ host`);
+      expect(unpacked.sdp.match(/a=candidate:/g)).toHaveLength(hosts.length);
+      const legacy = JSON.parse(Buffer.from(signal.slice(4), 'base64url').toString());
+      expect(legacy.c.length).toBeLessThanOrEqual(3);
+      expect(legacy.c).toContain('192.168.1.15:54321');
+      if (via === 'qr') expect(scan(signal)).toBe(signal);
+    }
+  });
+
+  it('uses the larger lobby code budget and keeps the offline QR scannable', () => {
+    const names = Array.from({ length: 24 }, (_, i) => `ab98fc43-5193-42f2-92ba-${String(i).padStart(12, '0')}.local`);
+    const sdp = signals([...names, '192.168.1.15', 'fd01::42']);
+    const code = packSdpSignal('answer', sdp, false, 'code');
+    const qr = packSdpSignal('answer', sdp, false, 'qr');
+    expect(code.length).toBeGreaterThan(qr.length);
+    expect(code.slice(4).length).toBeLessThanOrEqual(1024);
+    expect(scan(qr)).toBe(qr);
+    for (const signal of [code, qr]) {
+      const { sdp } = unpackSdpSignal(signal);
+      expect(sdp).toContain('192.168.1.15 54321');
+      expect(sdp).toContain('fd01::42 54321');
+      expect(sdp).toContain(names[0]);
+    }
+  });
+
   it('uses one six-character code across QR, link and keyboard without sending it in the URL query', () => {
     const url = inviteUrl('A2B3C4', PUBLIC_GAME + '?old=true#before');
     expect(url).toBe(PUBLIC_GAME + '#room=A2B3C4');
