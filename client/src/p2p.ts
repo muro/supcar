@@ -1,4 +1,5 @@
 import { iceConfig, type OnlineInvite } from './ice.js';
+import { INTERNET_PLAY } from '../../pairing/mode.js';
 import {
   decodeInput, encodeInput, HostedRace, InputSchedule, MAX_PLAYERS, RACE_STREAM, RaceReader, TICK_RATE,
   type CarClassId, type ClientMessage, type CosmeticLoadout, type GameEvent, type GameState,
@@ -45,10 +46,16 @@ function b64ToHexFingerprint(b64: string): string {
     .join(':');
 }
 
-/**
- * SC1 keeps offline QR invites compact. SC2 also carries public and relay candidates.
- */
+// A WebRTC host candidate can be a public address, particularly on IPv6.
+function isLocalHost(host: string): boolean {
+  if (/^[a-z0-9.-]+\.local$/i.test(host) || host === '::1') return true;
+  if (/^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]+$/i.test(host)) return true;
+  return /^(?:(?:10|127)\.\d+|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host);
+}
+
+// SC1 keeps offline QR invites compact. SC2 also carries public and relay candidates.
 export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = false): string {
+  online = INTERNET_PLAY && online;
   const uMatch = /a=ice-ufrag:([^\r\n]+)/.exec(sdp);
   const pMatch = /a=ice-pwd:([^\r\n]+)/.exec(sdp);
   const fMatch = /a=fingerprint:sha-256\s+([^\r\n]+)/i.exec(sdp);
@@ -64,7 +71,7 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
     const host = m[1];
     const port = m[2];
     const kind = m[3].toLowerCase();
-    if (!online && (kind !== 'host' || (host.includes(':') && candidates.length >= 2))) continue;
+    if (!online && (kind !== 'host' || !isLocalHost(host) || (host.includes(':') && candidates.length >= 2))) continue;
     const entry = (online ? kind + ' ' : '') + `${host}:${port}`;
     if (!candidates.includes(entry)) candidates.push(entry);
     if (candidates.length >= (online ? 16 : 3)) break;
@@ -85,6 +92,7 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
 export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
   const trimmed = code.trim();
   const online = trimmed.startsWith('SC2.');
+  if (online && !INTERNET_PLAY) throw new Error('Connect to the same Wi-Fi and use a local invite.');
   const body = online || trimmed.startsWith('SC1.') ? trimmed.slice(4) : trimmed;
   if (body.length > (online ? 4096 : 1024) || !/^[A-Za-z0-9_-]+$/.test(body)) throw new Error('Invalid pairing data.');
   const jsonText = new TextDecoder().decode(base64UrlToBytes(body));
@@ -111,6 +119,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
     }
     const lastColon = entry.lastIndexOf(':');
     const host = entry.slice(0, lastColon);
+    if (!online && !isLocalHost(host)) return '';
     const port = entry.slice(lastColon + 1);
     if (Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid Wi-Fi port.');
     const priority = kind === 'host' ? 2122260223 : kind === 'srflx' ? 1686052607 : 16777215;
@@ -135,7 +144,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
     'a=mid:0',
     'a=sctp-port:5000',
     'a=max-message-size:262144',
-    ...candLines,
+    ...candLines.filter(Boolean),
     '',
   ];
 

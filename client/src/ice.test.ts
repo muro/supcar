@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { iceConfig, selectedRoute } from './ice.js';
 import { packSdpSignal, unpackSdpSignal } from './p2p.js';
+
+vi.mock('../../pairing/mode.js', () => ({ INTERNET_PLAY: true }));
 
 describe('online and offline ICE paths', () => {
   it('uses STUN for the first attempt and TURN only for an explicit retry', () => {

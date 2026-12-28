@@ -1,5 +1,6 @@
 import type { PhoneHostEngine, PhoneGuestPeer } from './p2p.js';
 import { selectedRoute } from './ice.js';
+import { INTERNET_PLAY } from '../../pairing/mode.js';
 
 export const PHONE_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
 const phoneTimeout = 35_000;
@@ -9,7 +10,8 @@ type Timer = ReturnType<typeof setTimeout>;
 function connect(code?: string): WebSocket {
   const url = new URL('./api/pair', window.location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return new WebSocket(url, code ? 'supcar2-' + code : 'supcar2');
+  const protocol = INTERNET_PLAY ? 'supcar2' : 'supcar';
+  return new WebSocket(url, code ? protocol + '-' + code : protocol);
 }
 
 // Each guest gets an independent direct attempt and at most one relay retry.
@@ -50,11 +52,12 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
     if (msg.type === 'code' && PHONE_CODE.test(msg.code)) {
       clearTimeout(opening);
       showCode(msg.code);
+      if (!INTERNET_PLAY) return;
       reference = msg.lobbyId ? 'Usage ID ' + msg.lobbyId : '';
       status();
       return;
     }
-    if (msg.type === 'budget') {
+    if (INTERNET_PLAY && msg.type === 'budget') {
       alert = msg.unavailable ? 'Relay check unavailable. Direct connections only.'
         : msg.level === 900 ? '900 GB reached. New relay connections paused.'
         : msg.level === 800 ? 'High relay usage. 800 GB reached.'
@@ -64,9 +67,9 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
     }
     const id: string = msg.id;
     try {
-      if (msg.type === 'join' || msg.type === 'relay') {
+      if (msg.type === 'join' || (INTERNET_PLAY && msg.type === 'relay')) {
         if (msg.type === 'join') {
-          pending.set(id, { online: msg.online, timeout: setTimeout(() => cancel(id), phoneTimeout) });
+          pending.set(id, { online: INTERNET_PLAY && msg.online, timeout: setTimeout(() => cancel(id), phoneTimeout) });
         }
         const link = pending.get(id);
         if (!link) return;
@@ -108,7 +111,9 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
 export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (message: string) => void, showStatus: (message: string) => void) {
   const socket = connect(code);
   let relay: RTCIceServer | undefined;
-  const timer = setTimeout(() => fail('Could not reach the host. Check the connection and try again.'), phoneTimeout);
+  const timer = setTimeout(() => fail(INTERNET_PLAY
+    ? 'Could not reach the host. Check the connection and try again.'
+    : 'Could not reach the host. Connect to the same Wi-Fi and try again.'), phoneTimeout);
   function close() {
     clearTimeout(timer);
     socket.onmessage = socket.onclose = null;
@@ -124,13 +129,14 @@ export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (mess
   socket.onmessage = async event => {
     try {
       const msg = JSON.parse(event.data);
-      if (msg.type === 'relay') {
+      if (INTERNET_PLAY && msg.type === 'relay') {
         relay = msg.server;
         showStatus('Trying the internet relay…');
         return;
       }
       if (msg.type !== 'offer') return;
       const online = msg.signal.startsWith('SC2.');
+      if (online && !INTERNET_PLAY) return fail('Ask the host to start a new lobby on the same Wi-Fi.');
       const signal = await guest.acceptInviteAndCreateAnswer(msg.signal, online ? { relay } : undefined);
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'answer', signal }));
     } catch {

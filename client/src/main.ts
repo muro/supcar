@@ -3,6 +3,7 @@ import '@fontsource/barlow-condensed/latin-800.css';
 import '@fontsource/barlow-condensed/latin-900-italic.css';
 import './styles.css';
 import './menu.css';
+import { INTERNET_PLAY } from '../../pairing/mode.js';
 import { inviteUrl, PUBLIC_GAME, readInvite, roomParam } from './invites.js';
 import { ToyStudio } from './toybox/studio.js';
 import {
@@ -177,6 +178,9 @@ function bootstrap(): void {
   const serverActions = byId<HTMLElement>('server-actions');
   const roomListEl = byId<HTMLUListElement>('room-list');
   const lanUrlHint = byId<HTMLElement>('lan-url-hint');
+  if (INTERNET_PLAY) byId('phone-network').textContent = 'Wi-Fi or mobile data';
+  const phoneJoinHint = INTERNET_PLAY ? lanUrlHint.textContent : 'Connect to the host’s Wi-Fi, then enter the code or paste the link.';
+  lanUrlHint.textContent = phoneJoinHint;
   const roomCodeInput = byId<HTMLInputElement>('room-code-input');
 
   const phoneInvite = byId('phone-invite');
@@ -694,7 +698,7 @@ function bootstrap(): void {
           }
         });
       } else {
-        lanUrlHint.textContent = 'Enter the host’s six-character code or paste a join link.';
+        lanUrlHint.textContent = phoneJoinHint;
       }
     },
     onRoomList: (rooms) => renderRoomList(rooms),
@@ -805,7 +809,9 @@ function bootstrap(): void {
   }
 
   function showPhoneQr() {
-    if (phoneUrl && phoneCode) openQrDialog(phoneUrl, 'Join ' + phoneCode, 'Scan with your camera over Wi-Fi or mobile data.');
+    if (phoneUrl && phoneCode) openQrDialog(phoneUrl, 'Join ' + phoneCode, INTERNET_PLAY
+      ? 'Scan with your camera over Wi-Fi or mobile data.'
+      : 'Connect to the same Wi-Fi, then scan with your camera.');
   }
   phoneQr.addEventListener('click', showPhoneQr);
   phoneShare.addEventListener('click', async () => {

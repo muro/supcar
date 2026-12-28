@@ -2,6 +2,7 @@ export { RelayMeter } from './usage.mjs';
 import { report, meter } from './usage.mjs';
 import { dashboard } from './dashboard.mjs';
 import { relay } from './relay.mjs';
+import { INTERNET_PLAY } from './mode.ts';
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const lifetime = 10 * 60_000;
@@ -57,7 +58,8 @@ export class PairRoom {
   async fetch(request) {
     const protocol = request.headers.get('Sec-WebSocket-Protocol');
     const hosting = !protocol.includes('-');
-    const online = protocol.startsWith('supcar2');
+    // Older clients can still join via the original Wi-Fi protocol.
+    const online = INTERNET_PLAY && protocol.startsWith('supcar2');
     const host = this.active('host');
     if (hosting && this.ctx.getWebSockets().length) return new Response(null, { status: 409 });
     if (!hosting && !host) return new Response(null, { status: 404 });
@@ -91,7 +93,7 @@ export class PairRoom {
 
   async retry(host, guest, id, info) {
     const [, protocol, limiter] = this.ctx.getTags(guest);
-    if (protocol !== 'v2' || !info?.answered[id] || Date.now() - info.answered[id] < 3000 ||
+    if (!INTERNET_PLAY || protocol !== 'v2' || !info?.answered[id] || Date.now() - info.answered[id] < 3000 ||
         info.issued >= 12 || guest.deserializeAttachment() !== 'answered') {
       return guest.close(4004, 'Relay unavailable');
     }
@@ -117,7 +119,8 @@ export class PairRoom {
       try { msg = JSON.parse(data); } catch { /* reject below */ }
     }
     const valid = typeof msg?.signal === 'string' &&
-      (/^SC1\.[A-Za-z0-9_-]{1,1024}$/.test(msg.signal) || /^SC2\.[A-Za-z0-9_-]{1,4096}$/.test(msg.signal));
+      (/^SC1\.[A-Za-z0-9_-]{1,1024}$/.test(msg.signal) ||
+       (INTERNET_PLAY && /^SC2\.[A-Za-z0-9_-]{1,4096}$/.test(msg.signal)));
     if (id === 'host' && typeof msg?.id === 'string' && /^[a-f0-9-]{36}$/.test(msg.id)) {
       const info = socket.deserializeAttachment();
       if (msg.type === 'link') {

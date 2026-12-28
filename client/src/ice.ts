@@ -1,3 +1,5 @@
+import { INTERNET_PLAY } from '../../pairing/mode.js';
+
 // Only online lobbies use public ICE servers. Offline QR pairing stays local.
 export type LinkRoute = 'direct' | 'relayed' | 'unknown';
 export type OnlineInvite = {
@@ -6,7 +8,7 @@ export type OnlineInvite = {
 };
 
 export function iceConfig(online?: OnlineInvite): RTCConfiguration {
-  if (!online) return { iceServers: [] };
+  if (!INTERNET_PLAY || !online) return { iceServers: [] };
   if (online.relay) return { iceServers: [online.relay], iceTransportPolicy: 'relay' };
   return { iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
 }

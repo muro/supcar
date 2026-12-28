@@ -1,6 +1,6 @@
 # SUPCAR
 
-Top-down combat racing game inspired by **Death Rally** and **Super Cars II**. Play on phones, tablets or laptops over Wi-Fi or mobile data. Local play also works offline.
+Top-down combat racing game inspired by **Death Rally** and **Super Cars II**. Multiplayer is temporarily limited to devices on the same Wi-Fi. Local play also works offline.
 
 ## Ways to Play
 
@@ -9,10 +9,10 @@ Top-down combat racing game inspired by **Death Rally** and **Super Cars II**. P
 Open [SUPCAR](https://aidistillery.dev/supcar/) on each phone. The host phone also races. Keep the game open on that phone.
 
 1. On one phone, tap **Host Lobby**. The lobby starts with zero bots. Use **Quick Play** for a solo race against bots.
-2. On Wi-Fi or mobile data, all guests can scan the host's QR with their phone camera, open the shared link, or enter the six-character code in **Join Lobby**. Tap the QR to enlarge it. **Share link** opens the phone's share menu, or **Copy link** copies the invite.
+2. Connect everyone to the same Wi-Fi. Guests can scan the host's QR with their phone camera, open the shared link, or enter the six-character code in **Join Lobby**. Tap the QR to enlarge it. **Share link** opens the phone's share menu, or **Copy link** copies the invite.
 3. Check the list of racers, tap **Ready Up** on each phone, then tap **Start Race** on the host.
 
-Opening the link joins with the driver's saved name and vehicle. Guests who already have the game open can paste a link into the code field or use **Join Lobby → Scan QR or paste invite**. The QR, link and code are valid for the same online lobby. They expire after ten minutes or when the race starts. Returning to the lobby generates a fresh invite. Each guest tries to connect directly to the host first. If that fails, the game tries a Cloudflare TURN relay for that guest. Players on separate networks should stay online throughout the race.
+Opening the link joins with the driver's saved name and vehicle. Guests who already have the game open can paste a link into the code field or use **Join Lobby → Scan QR or paste invite**. The QR, link and code need internet access only for joining. They expire after ten minutes or when the race starts. Returning to the lobby generates a fresh invite. Race traffic goes directly between phones over Wi-Fi.
 
 **Without internet**, load the game on each phone ahead of time and connect everyone to the same Wi-Fi. The six-character code needs the online pairing service. The host taps **Offline QR**. One guest at a time taps **Join Lobby → Scan QR or paste invite → Scan invite**, scans the host's invite, then shows the reply QR to the host to scan in the game. If a phone can't scan, share the invite or reply and paste it on the receiving phone. Repeat with a fresh invite for each guest.
 
@@ -53,6 +53,8 @@ Reload every phone before joining. Older clients can still play using larger JSO
 
 ### Phone pairing service
 
+`INTERNET_PLAY` in [pairing/mode.ts](pairing/mode.ts) is temporarily `false`. This keeps lobby codes working and disables public STUN servers and TURN relays. To restore play across networks, set it to `true`, rebuild the game and deploy both the Worker and the game.
+
 The optional Cloudflare Worker at `/supcar/api/pair` exchanges WebRTC connection details while players join. It uses one Durable Object per code. Test the service and built client together on localhost with
 
 ```bash
@@ -62,7 +64,7 @@ npx wrangler dev --local --config pairing/wrangler.jsonc --assets ./client/dist
 
 To publish the pairing endpoint, run `npx wrangler deploy --config pairing/wrangler.jsonc` with access to the site's Cloudflare account. The static game files deploy separately.
 
-### Monitor relay traffic
+### Monitor relay traffic when internet play is enabled
 
 The [private usage report](https://aidistillery.dev/supcar/api/pair/usage) accepts the owner key saved locally in `pairing/.usage-key`. Keep it private. The browser keeps it in memory until you lock or reload the page. On the host phone, expand **Connection details** to match the lobby's anonymous usage ID to its report row. Each new code starts a new row. Counts reflect successful joins reported by the host for that code, including repeat joins. Offline QR and LAN sessions stay outside the report.
 
