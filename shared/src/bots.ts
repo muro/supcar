@@ -1,5 +1,5 @@
 import { snowCover, SURFACES } from './surfaces.js';
-import { CarState, GameState, MATCH_DURATION_SEC, PlayerInput } from './types.js';
+import { CAR_CLASSES, CarState, GameState, MATCH_DURATION_SEC, PlayerInput, TICK_RATE } from './types.js';
 import { evaluateDrawbridge, evaluateTrainCrossing, shortcutPoint, sampleSplineAtDistance, TRACKS } from './tracks.js';
 import { clamp, normalizeAngle } from './physics.js';
 
@@ -38,7 +38,13 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
   }
 
   const hash = bot.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  const paceFactor = 0.86 + (hash % 4) * 0.032; // 0.86..0.956
+  const pace = hash % 4;
+  const paceFactor = 0.62 + pace * 0.035;
+  const cruiseSpeed = (235 + pace * 9) * CAR_CLASSES[bot.carClass].speedMult;
+  // Stagger decisions between drivers and keep them identical on every phone.
+  const decisionTick = state.tick + hash * 73;
+  const react = decisionTick % (TICK_RATE / 2) === 0;
+  const burst = decisionTick % (7 * TICK_RATE) < 0.7 * TICK_RATE;
 
   let targetX = bot.x + Math.cos(bot.angle) * 180;
   let targetY = bot.y + Math.sin(bot.angle) * 180;
@@ -70,7 +76,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       if (bestTarget) {
         targetX = bestTarget.x + bestTarget.vx * 0.15;
         targetY = bestTarget.y + bestTarget.vy * 0.15;
-        boost = bestD < 220 && bot.nitro > 40;
+        boost = burst && bestD < 220 && bot.nitro > 40;
       } else {
         targetX = center.x;
         targetY = center.y;
@@ -92,7 +98,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       if (nearest) {
         targetX = nearest.x + nearest.vx * 0.18;
         targetY = nearest.y + nearest.vy * 0.18;
-        boost = minD < 320 && bot.nitro > 25;
+        boost = burst && minD < 320 && bot.nitro > 25;
         fire = minD < 135 && bot.nitro > 20;
       }
     } else {
@@ -110,7 +116,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
           targetX = center.x + Math.cos(ang) * 320;
           targetY = center.y + Math.sin(ang) * 320;
         }
-        boost = d < 220 && bot.nitro > 35;
+        boost = burst && d < 220 && bot.nitro > 35;
       }
     }
   } else if (mode === 'crown' && state.crown) {
@@ -118,7 +124,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       if (state.crown.extractActive) {
         targetX = state.crown.extractX;
         targetY = state.crown.extractY;
-        boost = bot.nitro > 35;
+        boost = burst && bot.nitro > 35;
       } else {
         // Orbit safely away from closest pursuer
         const s = sampleSplineAtDistance(track, bot.splineDist + 220);
@@ -128,7 +134,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     } else {
       targetX = state.crown.x;
       targetY = state.crown.y;
-      boost = Math.hypot(targetX - bot.x, targetY - bot.y) > 220 && bot.nitro > 50;
+      boost = burst && Math.hypot(targetX - bot.x, targetY - bot.y) > 220 && bot.nitro > 50;
     }
   } else if (mode === 'boss_raid' && state.boss?.alive) {
     // Follow boss at firing range while dodging active mortar circles!
@@ -153,7 +159,7 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
       targetX = behindBoss.x + behindBoss.nx * laneOff;
       targetY = behindBoss.y + behindBoss.ny * laneOff;
       const distBoss = Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y);
-      if (distBoss > 320) boost = bot.nitro > 45;
+      if (distBoss > 320) boost = burst && bot.nitro > 45;
       if (distBoss < 280) {
         targetX = state.boss.x;
         targetY = state.boss.y;
@@ -220,20 +226,19 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
 
     // Use precomputed velocity profile to brake smoothly into heavy hairpins!
     const startRamp = clamp((raceElapsed - bot.launchDelay) / 1.2, 0.35, 1.0);
-    desiredThrottle = (behind ? 1 : paceFactor) * startRamp;
+    desiredThrottle = paceFactor * startRamp;
     const surface = SURFACES[snowCover(targetSample.material, state.weather === 'snow', false)];
     const grip = surface.grip * (state.weather === 'rain' ? 0.82 : 1);
-    const safeSpeed = targetSample.targetSpeed * Math.sqrt(grip);
-    if (safeSpeed < 340 && bot.speed > safeSpeed + 20) {
+    const safeSpeed = targetSample.targetSpeed * Math.sqrt(grip) * 0.93;
+    if (bot.speed > safeSpeed + 20) {
       desiredThrottle = -0.55;
     } else {
       const curveDot = targetSample.tx * farSample.tx + targetSample.ty * farSample.ty;
       if (curveDot < 0.55 && bot.speed > 250) desiredThrottle = 0.62;
-      if (behind && bot.nitro > 16 && (curveDot > 0.6 || bot.speed < targetSample.targetSpeed)) {
-        boost = true;
-      } else if (raceElapsed > 4.5 && curveDot > 0.9 && bot.nitro > 62) {
-        boost = true;
-      }
+      // Short bursts on open straights. Falling behind no longer means
+      // spending every bit of nitro as soon as it regenerates.
+      boost = raceElapsed > 5 && burst
+        && bot.nitro > 60 && curveDot > 0.95 && !farSample.isBrakingZone && safeSpeed > 270;
     }
 
     if (grip < 0.7 && bot.speed > safeSpeed * 0.8) boost = false;
@@ -307,13 +312,13 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     desiredThrottle = Math.min(desiredThrottle, 0.32);
   }
 
-  // Bot Flare Dodge (35% reflex chance when missile is danger-close!)
-  if (bot.incomingMissileDist > 0 && bot.incomingMissileDist < 190 && bot.nitro >= 20 && state.tick % 9 === hash % 9) {
+  // Give opponents time to react to a dodge or special weapon.
+  if (react && bot.incomingMissileDist > 0 && bot.incomingMissileDist < 160 && bot.nitro >= 30) {
     boost = true;
   }
 
   // Special weapon trigger logic across all 7 weapons!
-  if (mode !== 'bomb_tag' && bot.weapon) {
+  if (react && mode !== 'bomb_tag' && bot.weapon) {
     if (bot.weapon === 'track_missile' || bot.weapon === 'ripsaw') {
       if (mode === 'boss_raid' && state.boss?.alive && Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y) < 420) {
         fire = true;
@@ -352,7 +357,13 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     }
   }
 
-  if (fire && bot.fireHeld) fire = false;
+  if (!react || bot.fireHeld) fire = false;
+
+  // Lift off near cruising speed. Brakes, jumps, pads and collision impulses
+  // still follow the same physics as a human driver's car.
+  if (!boost && desiredThrottle > 0) {
+    desiredThrottle = Math.min(desiredThrottle, Math.max(0, (cruiseSpeed - bot.speed) / 45));
+  }
 
   return {
     seq: bot.lastInputSeq + 1,

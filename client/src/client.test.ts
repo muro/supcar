@@ -3,7 +3,7 @@ import {
   createCarState, createInitialGameState, createSimContext, DT, RACE_STREAM, stepSingleCarMovement, TRACKS,
 } from '@supcar/shared';
 import { NetworkClient } from './network.js';
-import { addCameraImpulse, cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
+import { cameraBounds, createCamera, updateDynamicCamera } from './camera.js';
 import { RaceResolution } from './resolution.js';
 import { generateQrMatrix, renderQrSvg } from './qr.js';
 import { packSdpSignal, PhoneHostEngine, unpackSdpSignal } from './p2p.js';
@@ -68,17 +68,13 @@ describe('SUPCAR client systems', () => {
     }
   });
 
-  it('keeps all four screen corners inside the world bounds during camera shake and tilt', () => {
-    const camera = { ...createCamera(640, 420), zoom: 0.64, shakeX: -24, shakeY: 14, tiltRad: 0.075 };
+  it('keeps all four screen corners inside the world bounds on portrait phones', () => {
+    const camera = { ...createCamera(640, 420), zoom: 0.64 };
     const bounds = cameraBounds(camera, 390, 844);
-    const c = Math.cos(camera.tiltRad);
-    const s = Math.sin(camera.tiltRad);
     for (const x of [-195, 195]) {
       for (const y of [-422, 422]) {
-        const dx = (x - camera.shakeX) / camera.zoom;
-        const dy = (y - camera.shakeY) / camera.zoom;
-        const wx = camera.x + dx * c + dy * s;
-        const wy = camera.y - dx * s + dy * c;
+        const wx = camera.x + x / camera.zoom;
+        const wy = camera.y + y / camera.zoom;
         expect(wx).toBeGreaterThan(bounds.left);
         expect(wx).toBeLessThan(bounds.right);
         expect(wy).toBeGreaterThan(bounds.top);
@@ -171,12 +167,11 @@ describe('SUPCAR client systems', () => {
     expect(camFast.zoom).toBeLessThan(camSlow.zoom * 0.78);
     expect(camFast.x).toBeGreaterThan(p1.x + 120);
 
-    // Bring rival close & trigger explosion heat -> pulls out further
+    // Keep a nearby rival in view.
     p2.x = p1.x + 180;
     p2.y = p1.y + 40;
     const camAction = createCamera(p1.x, p1.y);
-    addCameraImpulse(camAction, 10, 0.8);
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 120; i++) {
       updateDynamicCamera(camAction, state, p1, 1000, 700, 1 / 60);
     }
     expect(camAction.zoom).toBeLessThan(camFast.zoom);

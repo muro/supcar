@@ -693,6 +693,38 @@ describe('SUPCAR shared simulation', () => {
     expect(crown.state.crown!.carrierId).toBe('p1');
   });
 
+  it('keeps trailing bots below full throttle and limits nitro to short bursts', () => {
+    const f = makeRaceState();
+    const { state, p1, p2 } = f;
+    p2.isBot = true;
+    place(f, p1, 900);
+    place(f, p2, 100, 150);
+    let boosting = 0;
+    for (state.tick = 0; state.tick < 7 * 60; state.tick++) {
+      const input = computeBotInput(state, p2, DT);
+      expect(input.throttle).toBeLessThan(0.8);
+      if (input.boost) boosting++;
+    }
+    expect(boosting).toBeLessThanOrEqual(42);
+    place(f, p2, 100, 315);
+    expect(computeBotInput(state, p2, DT).throttle).toBeLessThanOrEqual(0);
+  });
+
+  it('gives players time between bot weapon decisions', () => {
+    const f = makeRaceState();
+    const { state, p1, p2 } = f;
+    p2.isBot = true;
+    p2.weapon = 'mine';
+    place(f, p1, 50);
+    place(f, p2, 100, 120);
+    const fireTicks: number[] = [];
+    for (state.tick = 0; state.tick < 60; state.tick++) {
+      if (computeBotInput(state, p2, DT).fire) fireTicks.push(state.tick);
+    }
+    expect(fireTicks).toHaveLength(2);
+    expect(fireTicks[1] - fireTicks[0]).toBe(30);
+  });
+
   it('stress-tests 60Hz bot matches across all six modes and six tracks', () => {
     const scenarios: { trackId: TrackId; mode: GameModeId }[] = [
       { trackId: 'amiga_circuit', mode: 'race' },

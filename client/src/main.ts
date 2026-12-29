@@ -31,7 +31,7 @@ import {
   TrackId,
   WeatherSetting,
 } from '@supcar/shared';
-import { addCameraImpulse, createCamera, updateDynamicCamera } from './camera.js';
+import { createCamera, updateDynamicCamera } from './camera.js';
 import { SoundEngine } from './audio.js';
 import {
   FLAME_ITEMS,
@@ -1240,7 +1240,7 @@ function bootstrap(): void {
 
       if (ev.type === 'supersonic_demo') {
         const proximity = Math.max(0, 1 - dist / 850);
-        addCameraImpulse(camera, 18 * (0.45 + proximity), 0.7 * proximity);
+        feel.addActionHeat(0.7 * proximity);
         if (ev.actorId === net.playerId || ev.targetId === net.playerId || dist < 460) {
           feel.triggerImpact('supersonic_demo');
           sound.music.duck();
@@ -1248,11 +1248,7 @@ function bootstrap(): void {
         if (ev.label) feel.pushAnnounce(ev.label, '#00f5d4');
       } else if (ev.type === 'explosion' || ev.type === 'wreck' || ev.type === 'boss_defeated') {
         const proximity = Math.max(0, 1 - dist / 750);
-        addCameraImpulse(
-          camera,
-          (ev.type === 'wreck' || ev.type === 'boss_defeated' ? 15 : 9) * (0.35 + proximity),
-          0.45 * proximity
-        );
+        feel.addActionHeat(0.45 * proximity);
         if (
           (ev.type === 'wreck' || ev.type === 'boss_defeated') &&
           (ev.actorId === net.playerId || ev.targetId === net.playerId || dist < 380)
@@ -1262,16 +1258,16 @@ function bootstrap(): void {
         }
         if (ev.targetId) feel.triggerHitFlash(ev.targetId, 0.12);
       } else if (ev.type === 'hit' && (ev.targetId === net.playerId || ev.actorId === net.playerId)) {
-        addCameraImpulse(camera, ev.targetId === net.playerId ? 5.5 : 2.8, 0.22);
+        feel.addActionHeat(0.22);
         if ((ev.value ?? 0) >= 20) feel.triggerImpact('heavy_hit');
       } else if (ev.type === 'melee_cleave' || ev.type === 'scythe_grind') {
         if (ev.targetId) feel.triggerHitFlash(ev.targetId, 0.1);
         if (ev.actorId === net.playerId || ev.targetId === net.playerId) {
           feel.triggerImpact('heavy_hit');
-          addCameraImpulse(camera, 7.5, 0.3);
+          feel.addActionHeat(0.3);
         }
       } else if (ev.type === 'jump' && ev.actorId === net.playerId) {
-        addCameraImpulse(camera, 3.5, 0.25);
+        feel.addActionHeat(0.25);
       } else if (ev.type === 'announce' && ev.label) {
         feel.pushAnnounce(ev.label, ev.label.includes('SUPERSONIC') ? '#00f5d4' : '#ffd60a');
       }
@@ -1956,16 +1952,7 @@ function bootstrap(): void {
     const focusCar = renderState?.cars.find((c) => c.id === net.playerId);
 
     if (renderState) {
-      updateDynamicCamera(
-        camera,
-        renderState,
-        focusCar,
-        renderer.width,
-        renderer.height,
-        dt,
-        feel.cameraPunch,
-        feel.cameraTiltRad
-      );
+      updateDynamicCamera(camera, renderState, focusCar, renderer.width, renderer.height, dt);
       const racingNow = renderState.phase === 'racing' && Boolean(focusCar?.alive);
       sound.updateEngine(
         focusCar?.speed ?? 0,
@@ -1980,7 +1967,7 @@ function bootstrap(): void {
               (c) => c.id !== focusCar.id && c.alive && Math.hypot(c.x - focusCar.x, c.y - focusCar.y) < 380
             ).length
           : 0;
-        const intensity = Math.min(1, camera.actionHeat * 0.65 + closeRivals * 0.25 + (focusCar?.boosting ? 0.25 : 0));
+        const intensity = Math.min(1, feel.actionHeat * 0.65 + closeRivals * 0.25 + (focusCar?.boosting ? 0.25 : 0));
         sound.music.setIntensity(intensity, renderState.overdriveActive || renderState.suddenDeath);
       } else {
         sound.music.stop();

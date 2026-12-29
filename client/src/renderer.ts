@@ -371,8 +371,7 @@ export class GameRenderer {
     const atEdge = view.left < 0 || view.top < 0 ||
       view.right > track.worldWidth || view.bottom > track.worldHeight;
     ctx.save();
-    ctx.translate(this.width * 0.5 + cam.shakeX, this.height * 0.5 + cam.shakeY);
-    if (cam.tiltRad) ctx.rotate(cam.tiltRad);
+    ctx.translate(this.width * 0.5, this.height * 0.5);
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
@@ -2456,8 +2455,8 @@ export class GameRenderer {
         this.popups.splice(i, 1);
         continue;
       }
-      const sx = (pop.x - cam.x) * cam.zoom + this.width * 0.5 + cam.shakeX;
-      const sy = (pop.y - cam.y) * cam.zoom + this.height * 0.5 + cam.shakeY;
+      const sx = (pop.x - cam.x) * cam.zoom + this.width * 0.5;
+      const sy = (pop.y - cam.y) * cam.zoom + this.height * 0.5;
       const halfWidth = ctx.measureText(pop.text).width / 2 + 4;
       if (labels.some(label => Math.abs(sx - label.x) < halfWidth + label.halfWidth &&
         Math.abs(sy - label.y) < fontSize + 3)) continue;

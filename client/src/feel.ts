@@ -2,7 +2,6 @@
  * Client-side Game Feel Engine:
  * - Hit-stop & brief particle slow-mo on big wrecks/demos (never pauses authoritative netcode!)
  * - White hit-flash overlay per car (70ms) so every gun hit and ram registers viscerally
- * - Camera zoom punch-in & 2-frame rotational micro-kick
  * - Unreal Tournament centered screen-space slam announcer queue!
  */
 
@@ -19,8 +18,7 @@ export class GameFeelEngine {
   private hitFlashes = new Map<string, number>();
   private slamQueue: AnnounceSlam[] = [];
   activeSlam: AnnounceSlam | null = null;
-  cameraPunch = 0; // multiplies camera zoom by 1 + cameraPunch (up to +0.14)
-  cameraTiltRad = 0; // brief 2-frame rotational kick
+  actionHeat = 0;
 
   get fxTimeScale(): number {
     if (this.freezeTimer > 0) return 0.06;
@@ -34,8 +32,11 @@ export class GameFeelEngine {
     this.hitFlashes.clear();
     this.slamQueue = [];
     this.activeSlam = null;
-    this.cameraPunch = 0;
-    this.cameraTiltRad = 0;
+    this.actionHeat = 0;
+  }
+
+  addActionHeat(amount: number): void {
+    this.actionHeat = Math.min(1, this.actionHeat + amount);
   }
 
   triggerHitFlash(carId: string, duration = 0.08): void {
@@ -51,17 +52,11 @@ export class GameFeelEngine {
     if (kind === 'supersonic_demo') {
       this.freezeTimer = Math.max(this.freezeTimer, 0.1);
       this.slowMoTimer = Math.max(this.slowMoTimer, 0.42);
-      this.cameraPunch = Math.min(0.15, this.cameraPunch + 0.14);
-      this.cameraTiltRad = (Math.random() < 0.5 ? -1 : 1) * 0.018;
     } else if (kind === 'wreck') {
       this.freezeTimer = Math.max(this.freezeTimer, 0.075);
       this.slowMoTimer = Math.max(this.slowMoTimer, 0.34);
-      this.cameraPunch = Math.min(0.14, this.cameraPunch + 0.11);
-      this.cameraTiltRad = (Math.random() < 0.5 ? -1 : 1) * 0.014;
     } else {
       this.freezeTimer = Math.max(this.freezeTimer, 0.035);
-      this.cameraPunch = Math.min(0.08, this.cameraPunch + 0.055);
-      this.cameraTiltRad = (Math.random() < 0.5 ? -1 : 1) * 0.008;
     }
   }
 
@@ -75,9 +70,7 @@ export class GameFeelEngine {
   step(dt: number): void {
     if (this.freezeTimer > 0) this.freezeTimer = Math.max(0, this.freezeTimer - dt);
     if (this.slowMoTimer > 0) this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
-    this.cameraPunch = Math.max(0, this.cameraPunch - dt * 0.65);
-    this.cameraTiltRad *= Math.pow(0.2, dt * 18);
-    if (Math.abs(this.cameraTiltRad) < 0.0005) this.cameraTiltRad = 0;
+    this.actionHeat = Math.max(0, this.actionHeat - dt * 0.7);
 
     for (const [id, t] of this.hitFlashes) {
       const next = t - dt;
