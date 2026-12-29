@@ -21,7 +21,7 @@ import {
   TRACKS,
 } from '@supcar/shared';
 import { PhoneGuestPeer, PhoneHostEngine } from './p2p.js';
-import { guestPairing, hostPairing } from './pairing.js';
+import { fetchPhoneLobbies, guestPairing, hostPairing, type HostPairingHandle, type PhoneLobbyInfo } from './pairing.js';
 
 export type TransportMode = 'ws' | 'phone_host' | 'phone_guest';
 
@@ -58,6 +58,7 @@ export class NetworkClient {
   private phoneHost: PhoneHostEngine | null = null;
   private phoneGuest: PhoneGuestPeer | null = null;
   private stopPairing?: () => void;
+  private hostPairHandle?: HostPairingHandle;
   private inPhoneLobby = false;
 
   mode: TransportMode = 'ws';
@@ -168,6 +169,8 @@ export class NetworkClient {
           this.inPhoneLobby = state.phase === 'lobby';
           if (this.inPhoneLobby) this.requestPhoneCode();
           else this.closePairing();
+        } else if (this.inPhoneLobby) {
+          this.hostPairHandle?.updateLobby(this.phoneLobbyInfo(state));
         }
         this.prevState = this.latestState ?? state;
         this.latestState = state;
@@ -192,9 +195,21 @@ export class NetworkClient {
     }
   }
 
+  private phoneLobbyInfo(state: GameState): PhoneLobbyInfo {
+    const hostCar = state.cars.find(c => c.id === state.hostId);
+    return {
+      hostName: hostCar?.name || 'HOST',
+      mode: state.config.mode,
+      trackId: state.config.trackId,
+      humanCount: state.cars.filter(c => !c.isBot).length,
+      totalCars: state.cars.length,
+    };
+  }
+
   private closePairing(): void {
     this.stopPairing?.();
     this.stopPairing = undefined;
+    this.hostPairHandle = undefined;
   }
 
   requestPhoneCode(): void {
@@ -203,10 +218,21 @@ export class NetworkClient {
     this.callbacks.onPhoneCode('');
     this.callbacks.onPairingStatus('');
     try {
-      this.stopPairing = hostPairing(this.phoneHost, this.callbacks.onPhoneCode, this.callbacks.onPairingStatus);
+      const handle = hostPairing(
+        this.phoneHost,
+        this.callbacks.onPhoneCode,
+        this.callbacks.onPairingStatus,
+        this.phoneLobbyInfo(this.phoneHost.state),
+      );
+      this.hostPairHandle = handle;
+      this.stopPairing = handle;
     } catch {
       this.callbacks.onPhoneCode(null);
     }
+  }
+
+  fetchPhoneLobbies(): Promise<RoomSummary[] | null> {
+    return fetchPhoneLobbies();
   }
 
   cancelOfflineInvite(): void {

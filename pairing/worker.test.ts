@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import worker, { PairRoom, roomCode } from './worker.mjs';
+import worker, { networkKey, PairRoom, roomCode } from './worker.mjs';
 import { PHONE_CODE } from '../client/src/pairing.js';
 
 vi.mock('./mode.ts', () => ({ INTERNET_PLAY: false }));
@@ -106,5 +106,97 @@ describe('short phone codes', () => {
     expect(guests[1].close).toHaveBeenCalled();
     room.alarm();
     for (const peer of [host, ...guests]) expect(peer.close).toHaveBeenCalledWith(4002, 'Code expired');
+  });
+
+  it('normalizes IPv4, mapped IPv6 and IPv6 /64 prefixes to the same Wi-Fi key', () => {
+    expect(networkKey('203.0.113.5')).toBe('203.0.113.5');
+    expect(networkKey('::ffff:203.0.113.5')).toBe('203.0.113.5');
+    expect(networkKey('::ffff:cb00:7105')).toBe('203.0.113.5');
+    expect(networkKey('2a02:1234:5678:9abc::1')).toBe('2a02:1234:5678:9abc/64');
+    expect(networkKey('2a02:1234:5678:9abc:dead:beef:1:2')).toBe('2a02:1234:5678:9abc/64');
+    expect(networkKey('2001:db8::42')).toBe('2001:0db8:0000:0000/64');
+    expect(networkKey('2a02:1234:5678:9abd::1')).not.toBe(networkKey('2a02:1234:5678:9abc::1'));
+    expect(networkKey('')).toBe('local');
+  });
+
+  it('lists active lobbies on the same network and removes them on close or expiry', async () => {
+    const stores = new Map<string, Map<string, unknown>>();
+    const makeDirectory = (id: string) => {
+      const store = stores.get(id) ?? new Map<string, unknown>();
+      stores.set(id, store);
+      return new PairRoom({
+        storage: {
+          get: async (k: string) => store.get(k),
+          put: async (k: string, v: unknown) => { store.set(k, v); },
+          delete: async (k: string | string[]) => {
+            for (const key of Array.isArray(k) ? k : [k]) store.delete(key);
+          },
+          list: async ({ prefix = '' } = {}) =>
+            new Map([...store.entries()].filter(([k]) => k.startsWith(prefix))),
+        },
+      });
+    };
+    const env = {
+      ATTEMPTS: { limit: vi.fn().mockResolvedValue({ success: true }) },
+      ROOMS: {
+        idFromName: (name: string) => name,
+        get: (id: string) => makeDirectory(id),
+      },
+    };
+
+    const getLobbies = (ip: string, headers: Record<string, string> = {}) =>
+      worker.fetch(new Request('https://aidistillery.dev/supcar/api/pair/lobbies', {
+        headers: { 'CF-Connecting-IP': ip, ...headers },
+      }), env);
+
+    // Rejects cross-site and non-GET requests.
+    expect((await worker.fetch(new Request('https://aidistillery.dev/supcar/api/pair/lobbies', { method: 'POST' }), env)).status).toBe(405);
+    expect((await getLobbies('203.0.113.5', { 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+
+    // Register a lobby from a host socket on one Wi-Fi network.
+    const host = socket('host');
+    const netHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(networkKey('2a02:1234:5678:9abc::1')))),
+      b => b.toString(16).padStart(2, '0')).join('');
+    host.serializeAttachment({ code: 'AB23CD', netKey: netHash, expiresAt: Date.now() + 60_000 } as unknown as string);
+    const pending: Promise<unknown>[] = [];
+    const room = new PairRoom({
+      getWebSockets: () => [host],
+      getTags: () => ['host'],
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    }, env);
+
+    room.webSocketMessage(host, JSON.stringify({
+      type: 'lobby', hostName: '  PALO \n ', mode: 'sumo', trackId: 'thunderdome_arena', humanCount: 2, totalCars: 4,
+    }));
+    await Promise.all(pending.splice(0));
+
+    // Another phone on the same IPv6 /64 sees the lobby.
+    const sameNet = await getLobbies('2a02:1234:5678:9abc:9999::7', { 'Sec-Fetch-Site': 'same-origin' });
+    expect(sameNet.status).toBe(200);
+    expect(await sameNet.json()).toEqual({
+      lobbies: [{
+        code: 'AB23CD', hostName: 'PALO', mode: 'sumo', trackId: 'thunderdome_arena',
+        phase: 'lobby', humanCount: 2, totalCars: 4, maxPlayers: 6, isPublic: true,
+      }],
+    });
+
+    // A different Wi-Fi network does not see it.
+    const otherNet = await getLobbies('198.51.100.9');
+    expect(await otherNet.json()).toEqual({ lobbies: [] });
+
+    // Closing the host removes the lobby immediately.
+    room.webSocketClose(host);
+    await Promise.all(pending.splice(0));
+    const afterClose = await getLobbies('2a02:1234:5678:9abc::2');
+    expect(await afterClose.json()).toEqual({ lobbies: [] });
+
+    // Expiry via alarm also removes the lobby.
+    room.webSocketMessage(host, JSON.stringify({ type: 'lobby', hostName: 'PALO', mode: 'invalid', trackId: 'bad', humanCount: 9, totalCars: 9 }));
+    await Promise.all(pending.splice(0));
+    const sanitized = await (await getLobbies('2a02:1234:5678:9abc::2')).json();
+    expect(sanitized.lobbies[0]).toMatchObject({ mode: 'race', trackId: 'amiga_circuit', humanCount: 6, totalCars: 6 });
+    room.alarm();
+    await Promise.all(pending.splice(0));
+    expect(await (await getLobbies('2a02:1234:5678:9abc::2')).json()).toEqual({ lobbies: [] });
   });
 });

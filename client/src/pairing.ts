@@ -1,8 +1,19 @@
 import { NoLocalAddressError, type PhoneHostEngine, type PhoneGuestPeer } from './p2p.js';
 import { selectedRoute } from './ice.js';
 import { INTERNET_PLAY } from '../../pairing/mode.js';
+import type { GameModeId, RoomSummary, TrackId } from '@supcar/shared';
 
 export const PHONE_CODE = /^[A-HJ-NP-Z2-9]{6}$/;
+export interface PhoneLobbyInfo {
+  hostName: string;
+  mode: GameModeId;
+  trackId: TrackId;
+  humanCount: number;
+  totalCars: number;
+}
+export type HostPairingHandle = ((interrupted?: boolean) => void) & {
+  updateLobby: (info: PhoneLobbyInfo) => void;
+};
 const phoneTimeout = 35_000;
 const directWindow = 4500;
 const finishWindow = 8000;
@@ -32,18 +43,51 @@ function connect(code?: string): WebSocket {
   return new WebSocket(url, code ? protocol + '-' + code : protocol);
 }
 
+export async function fetchPhoneLobbies(): Promise<RoomSummary[] | null> {
+  try {
+    const url = new URL('./api/pair/lobbies', window.location.href);
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { lobbies?: unknown };
+    if (!Array.isArray(data?.lobbies)) return null;
+    return data.lobbies.filter(
+      (item): item is RoomSummary =>
+        Boolean(item) && typeof item === 'object' &&
+        typeof (item as RoomSummary).code === 'string' &&
+        PHONE_CODE.test((item as RoomSummary).code),
+    );
+  } catch {
+    return null;
+  }
+}
+
 // Each guest gets an independent direct attempt and at most one relay retry.
-export function hostPairing(host: PhoneHostEngine, showCode: (code: string | null, problem?: string) => void, showStatus: (message: string, alert?: string) => void) {
+export function hostPairing(
+  host: PhoneHostEngine,
+  showCode: (code: string | null, problem?: string) => void,
+  showStatus: (message: string, alert?: string) => void,
+  initialLobby?: PhoneLobbyInfo,
+): HostPairingHandle {
   const socket = connect();
   const pending = new Map<string, { timeout: Timer; online: boolean; retry?: Timer; relayed?: boolean; answered?: boolean }>();
   const opening = setTimeout(() => socket.close(), 8000);
   let reference = '';
   let alert = '';
+  let announced = false;
+  let lobbyPayload = initialLobby ? JSON.stringify({ type: 'lobby', ...initialLobby }) : '';
+  let lastLobbyPayload = '';
   const joins = { direct: 0, relayed: 0, unknown: 0 };
   function status() {
     const counted = ['Direct joins ' + joins.direct, 'Relay joins ' + joins.relayed];
     if (joins.unknown) counted.push('Unknown ' + joins.unknown);
     showStatus([reference, ...counted].filter(Boolean).join(' · '), alert);
+  }
+
+  function updateLobby(info?: PhoneLobbyInfo) {
+    if (info) lobbyPayload = JSON.stringify({ type: 'lobby', ...info });
+    if (!announced || !lobbyPayload || lobbyPayload === lastLobbyPayload || socket.readyState !== WebSocket.OPEN) return;
+    lastLobbyPayload = lobbyPayload;
+    socket.send(lobbyPayload);
   }
 
   function cancel(id: string) {
@@ -78,6 +122,8 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
     const msg = JSON.parse(event.data);
     if (msg.type === 'code' && PHONE_CODE.test(msg.code)) {
       clearTimeout(opening);
+      announced = true;
+      updateLobby();
       showCode(msg.code);
       if (!INTERNET_PLAY) return;
       reference = msg.lobbyId ? 'Usage ID ' + msg.lobbyId : '';
@@ -133,7 +179,7 @@ export function hostPairing(host: PhoneHostEngine, showCode: (code: string | nul
       cancel(id);
     }
   };
-  return close;
+  return Object.assign(close, { updateLobby });
 }
 
 export function guestPairing(code: string, guest: PhoneGuestPeer, onError: (message: string) => void, showStatus: (message: string) => void) {

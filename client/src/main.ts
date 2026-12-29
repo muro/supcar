@@ -155,7 +155,11 @@ function bootstrap(): void {
     showError('');
     externalLobby.hidden = true;
     joinDialog.showModal();
-    roomCodeInput.focus();
+    if (net.serverAvailable) {
+      if (!input.isTouchDevice) roomCodeInput.focus();
+    } else {
+      startPhoneLobbyPolling();
+    }
   });
   for (const id of ['choose-mode', 'choose-track']) {
     byId(id).addEventListener('click', () => {
@@ -171,10 +175,13 @@ function bootstrap(): void {
   const colorPicker = byId<HTMLElement>('color-picker');
   const homeError = byId<HTMLElement>('home-error');
   const serverActions = byId<HTMLElement>('server-actions');
+  const btnRefreshLobbies = byId<HTMLButtonElement>('btn-refresh-lobbies');
   const roomListEl = byId<HTMLUListElement>('room-list');
   const lanUrlHint = byId<HTMLElement>('lan-url-hint');
   if (INTERNET_PLAY) byId('phone-network').textContent = 'Wi-Fi or mobile data';
-  const phoneJoinHint = INTERNET_PLAY ? lanUrlHint.textContent : 'Connect to the host’s Wi-Fi, then enter the code or paste the link.';
+  const phoneJoinHint = INTERNET_PLAY
+    ? lanUrlHint.textContent
+    : 'Connect to the host’s Wi-Fi. Tap an open lobby above, or enter the code or link.';
   lanUrlHint.textContent = phoneJoinHint;
   const roomCodeInput = byId<HTMLInputElement>('room-code-input');
 
@@ -706,10 +713,12 @@ function bootstrap(): void {
   // Network Client (handles WS Local Server + Phone Host P2P + Phone Guest P2P)
   const net = new NetworkClient({
     onServerStatus: (online) => {
-      serverActions.hidden = !online;
+      serverActions.hidden = false;
+      btnRefreshLobbies.hidden = online;
       byId('btn-open-lan-qr').hidden = !online;
       connBadge.textContent = online ? 'Wi-Fi connected' : 'Phone mode';
       if (online) {
+        stopPhoneLobbyPolling();
         if (pendingLan && joinDialog.open) joinLan(pendingLan);
         void net.fetchLanInfo().then((info) => {
           lanInfo = info;
@@ -720,6 +729,7 @@ function bootstrap(): void {
         });
       } else {
         lanUrlHint.textContent = phoneJoinHint;
+        if (joinDialog.open) startPhoneLobbyPolling();
       }
     },
     onRoomList: (rooms) => renderRoomList(rooms),
@@ -781,6 +791,7 @@ function bootstrap(): void {
       if (!net.latestState && homeOverlay.hidden) syncScreens(null);
       showError(message);
       p2pStatus.textContent = message;
+      if (joinDialog.open && !net.serverAvailable) void refreshPhoneLobbies(false);
     },
     onJoiningChange: count => {
       if (count === joiningPhones) return;
@@ -807,6 +818,47 @@ function bootstrap(): void {
   const externalLobby = byId<HTMLAnchorElement>('external-lobby');
   let pendingLan: string | null = null;
   let lanTimeout: ReturnType<typeof setTimeout> | undefined;
+  let lobbyPollTimer: ReturnType<typeof setInterval> | null = null;
+  let phoneLobbyQuery = 0;
+
+  async function refreshPhoneLobbies(showLoading = false): Promise<void> {
+    if (net.serverAvailable || !joinDialog.open) return;
+    const query = ++phoneLobbyQuery;
+    if (showLoading) {
+      roomListEl.innerHTML = '<li class="room-empty">Looking for lobbies on your Wi-Fi…</li>';
+    }
+    const lobbies = await net.fetchPhoneLobbies();
+    if (query !== phoneLobbyQuery || net.serverAvailable || !joinDialog.open) return;
+    if (lobbies === null) {
+      roomListEl.innerHTML = '<li class="room-empty">Could not check for Wi-Fi lobbies. Enter a code below or use Offline QR.</li>';
+      return;
+    }
+    renderRoomList(lobbies);
+  }
+
+  function startPhoneLobbyPolling(): void {
+    stopPhoneLobbyPolling();
+    if (net.serverAvailable) return;
+    void refreshPhoneLobbies(true);
+    lobbyPollTimer = setInterval(() => {
+      if (joinDialog.open && !net.serverAvailable && !document.hidden && !joinButton.disabled) {
+        void refreshPhoneLobbies(false);
+      }
+    }, 5000);
+  }
+
+  function stopPhoneLobbyPolling(): void {
+    phoneLobbyQuery++;
+    if (lobbyPollTimer) {
+      clearInterval(lobbyPollTimer);
+      lobbyPollTimer = null;
+    }
+  }
+
+  btnRefreshLobbies.addEventListener('click', () => {
+    sound.unlock();
+    void refreshPhoneLobbies(true);
+  });
 
   function setJoining(busy: boolean) {
     if (!busy) {
@@ -814,6 +866,10 @@ function bootstrap(): void {
       pendingLan = null;
     }
     joinButton.disabled = roomCodeInput.disabled = busy;
+    btnRefreshLobbies.disabled = busy;
+    for (const btn of roomListEl.querySelectorAll<HTMLButtonElement>('button')) {
+      btn.disabled = busy;
+    }
     byId<HTMLButtonElement>('btn-phone-join').disabled = busy;
     joinStatus.hidden = !busy;
     joinStatus.textContent = busy ? 'Connecting to the host phone…' : '';
@@ -823,7 +879,7 @@ function bootstrap(): void {
     roomCodeHeading.toggleAttribute('data-code', Boolean(phoneCode));
     roomCodeHeading.textContent = phoneCode || 'Phone lobby';
     phoneInstructions.textContent = phoneCode
-      ? 'Scan, open the link or enter the code within 10 minutes.'
+      ? 'Friends on the same Wi-Fi can tap this lobby in Join Lobby, or use the code within 10 minutes.'
       : phoneCode === null
         ? phoneCodeProblem ?? 'Code unavailable. Retry online or use Offline QR on the same Wi-Fi.'
         : 'Getting a lobby code…';
@@ -874,7 +930,10 @@ function bootstrap(): void {
     if (net.mode === 'phone_guest' && !net.latestState) net.leaveSession();
     setJoining(false);
   }
-  joinDialog.addEventListener('close', cancelPendingGuest);
+  joinDialog.addEventListener('close', () => {
+    stopPhoneLobbyPolling();
+    cancelPendingGuest();
+  });
   p2pDialog.addEventListener('close', () => {
     net.cancelOfflineInvite();
     // An online scan hands the connection over to the code dialog.
@@ -953,7 +1012,7 @@ function bootstrap(): void {
       li.className = 'room-empty';
       li.innerHTML = net.serverAvailable
         ? 'No open lobbies yet. Tap <strong>Host Lobby</strong> on the home screen to create one.'
-        : 'Tap <strong>Host Lobby</strong> on the home screen to host on this phone.';
+        : 'No open lobbies on this Wi-Fi yet. Tap <strong>Host Lobby</strong> on one phone, or enter a code below.';
       roomListEl.appendChild(li);
       return;
     }
@@ -969,17 +1028,22 @@ function bootstrap(): void {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn--accent btn--sm';
+      btn.disabled = joinButton.disabled;
       btn.textContent = r.phase === 'lobby' ? 'Join Lobby' : 'Join Match';
       btn.addEventListener('click', () => {
         sound.unlock();
-        net.send({
-          type: 'join_room',
-          code: r.code,
-          name: getDriverName(),
-          color: selectedColor,
-          carClass: selectedClass,
-          cosmetics: garage.equipped,
-        });
+        if (net.serverAvailable) {
+          net.send({
+            type: 'join_room',
+            code: r.code,
+            name: getDriverName(),
+            color: selectedColor,
+            carClass: selectedClass,
+            cosmetics: garage.equipped,
+          });
+        } else {
+          joinByInvite(r.code);
+        }
       });
       li.append(info, btn);
       roomListEl.appendChild(li);

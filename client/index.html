@@ -369,6 +369,13 @@
         <h1 id="join-title">Join Lobby</h1>
         <form method="dialog"><button class="icon-btn" aria-label="Close">✕</button></form>
       </div>
+      <div id="server-actions">
+        <div class="panel-head">
+          <h2>Open Wi-Fi lobbies</h2>
+          <button type="button" id="btn-refresh-lobbies" class="btn btn--ghost btn--sm">Refresh</button>
+        </div>
+        <ul id="room-list" class="room-list"></ul>
+      </div>
       <form id="join-code-form" class="code-form">
         <input id="room-code-input" class="text-input code-input" type="text" maxlength="6" required
           autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Lobby code"/>
@@ -377,10 +384,6 @@
       </form>
       <span id="join-status" class="helper-text" role="status" hidden></span>
       <p class="error-banner" data-network-warning role="alert" hidden></p>
-      <div id="server-actions" hidden>
-        <h2>Open Wi-Fi lobbies</h2>
-        <ul id="room-list" class="room-list"></ul>
-      </div>
       <span id="lan-url-hint" class="helper-text">Enter the host’s six-character code or paste a join link.</span>
       <button id="btn-phone-join" class="btn btn--secondary">Scan QR or paste invite</button>
       <a id="external-lobby" class="btn btn--accent" hidden></a>

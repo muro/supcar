@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { guestPairing, hostPairing, watchLocalNetworkAccess } from './pairing.js';
+import { fetchPhoneLobbies, guestPairing, hostPairing, watchLocalNetworkAccess } from './pairing.js';
 import { iceConfig } from './ice.js';
 import { packSdpSignal, unpackSdpSignal, PhoneGuestPeer, type PhoneHostEngine } from './p2p.js';
 
@@ -230,5 +230,54 @@ describe('Wi-Fi-only phone pairing', () => {
     expect(answer).toContain('192.168.1.2');
     expect(answer).toContain('10.1.1.5');
     expect(() => unpackSdpSignal('SC2.' + encoded)).toThrow(/same Wi-Fi/);
+  });
+
+  it('publishes host lobby details once assigned a code and deduplicates updates', async () => {
+    const location = new URL('https://aidistillery.dev/supcar/');
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { location });
+    const socket = {
+      onclose: null as null | ((event: { code: number }) => void),
+      onmessage: null as null | ((event: { data: string }) => Promise<void>),
+      close: vi.fn(), send: vi.fn(), readyState: 1,
+    };
+    vi.stubGlobal('WebSocket', class { static OPEN = 1; constructor() { return socket; } });
+    const host = { createInviteCode: vi.fn(), acceptAnswerCode: vi.fn(), cancelInvite: vi.fn() };
+    const handle = hostPairing(host as unknown as PhoneHostEngine, vi.fn(), vi.fn(), {
+      hostName: 'PALO', mode: 'race', trackId: 'amiga_circuit', humanCount: 1, totalCars: 1,
+    });
+    expect(socket.send).not.toHaveBeenCalled();
+    await socket.onmessage!({ data: JSON.stringify({ type: 'code', code: 'AB23CD' }) });
+    expect(socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+      type: 'lobby', hostName: 'PALO', mode: 'race', trackId: 'amiga_circuit', humanCount: 1, totalCars: 1,
+    }));
+    handle.updateLobby({ hostName: 'PALO', mode: 'race', trackId: 'amiga_circuit', humanCount: 1, totalCars: 1 });
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    handle.updateLobby({ hostName: 'PALO', mode: 'sumo', trackId: 'thunderdome_arena', humanCount: 2, totalCars: 2 });
+    expect(socket.send).toHaveBeenCalledTimes(2);
+    expect(socket.send).toHaveBeenLastCalledWith(JSON.stringify({
+      type: 'lobby', hostName: 'PALO', mode: 'sumo', trackId: 'thunderdome_arena', humanCount: 2, totalCars: 2,
+    }));
+    handle();
+  });
+
+  it('fetches valid Wi-Fi lobbies and returns null when offline', async () => {
+    vi.stubGlobal('window', { location: new URL('https://aidistillery.dev/supcar/') });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        lobbies: [
+          { code: 'AB23CD', hostName: 'PALO', mode: 'race', trackId: 'amiga_circuit', phase: 'lobby', humanCount: 1, totalCars: 1, maxPlayers: 6, isPublic: true },
+          { code: 'BAD', hostName: 'NOPE' },
+        ],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const list = await fetchPhoneLobbies();
+    expect(fetchMock).toHaveBeenCalledWith(new URL('https://aidistillery.dev/supcar/api/pair/lobbies'), { cache: 'no-store' });
+    expect(list).toHaveLength(1);
+    expect(list?.[0].code).toBe('AB23CD');
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await fetchPhoneLobbies()).toBeNull();
   });
 });
