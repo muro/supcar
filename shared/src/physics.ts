@@ -2,6 +2,14 @@ import { PICKUP_INTERVAL, pickupCount, pickupSpot } from './pickups.js';
 import { initialWeather, isWeather, snowCover, SURFACES } from './surfaces.js';
 import {
   ActiveWeather,
+  BLUE_SHELL_AMMO,
+  BLUE_SHELL_BLAST_RADIUS,
+  BLUE_SHELL_DAMAGE,
+  BLUE_SHELL_HIT_RADIUS,
+  BLUE_SHELL_KNOCKBACK,
+  BLUE_SHELL_SPEED,
+  BLUE_SHELL_TTL,
+  BLUE_SHELL_TURN_RATE,
   BOOST_PAD_MAX_SPEED,
   BossState,
   CALTROPS_AMMO,
@@ -219,14 +227,15 @@ export function sanitizeCosmetics(partial?: Partial<CosmeticLoadout>): CosmeticL
 export function pickWeightedKind(ctx: SimContext, pool: PickupKind[]): PickupKind {
   if (pool.length === 0) return 'track_missile';
   const weights: Record<PickupKind, number> = {
-    track_missile: 20,
-    mine: 15,
-    orbit_missiles: 15,
-    caltrops: 15,
-    oil_slick: 15,
-    ripsaw: 16,
-    emp_pulse: 14,
-    repair: 13,
+    track_missile: 28,
+    ripsaw: 22,
+    blue_shell: 16,
+    orbit_missiles: 14,
+    emp_pulse: 12,
+    mine: 7,
+    caltrops: 5,
+    oil_slick: 5,
+    repair: 12,
     nitro: 14,
   };
   let total = 0;
@@ -240,7 +249,7 @@ export function pickWeightedKind(ctx: SimContext, pool: PickupKind[]): PickupKin
 }
 
 const pickupPool: PickupKind[] = [
-  'track_missile', 'mine', 'orbit_missiles', 'caltrops', 'oil_slick', 'ripsaw', 'emp_pulse', 'repair', 'nitro',
+  'track_missile', 'blue_shell', 'mine', 'orbit_missiles', 'caltrops', 'oil_slick', 'ripsaw', 'emp_pulse', 'repair', 'nitro',
 ];
 const supplies: PickupKind[] = ['repair', 'nitro'];
 
@@ -1110,69 +1119,81 @@ function wreckCar(
   }
 }
 
-function placeBehindPack(state: GameState, car: CarState, track: TrackDefinition): void {
-  const pack = state.cars.filter(c => c.alive && !c.eliminated).map(c => c.raceProgress).sort((a, b) => a - b);
-  // Use the upper median, with a limit on how far a split pack can pull us back.
-  const anchor = pack.length ? Math.max(pack[Math.floor(pack.length / 2)], pack[pack.length - 1] - 320) : car.raceProgress;
-  const target = anchor - (pack.length ? 240 : 0);
-  const ball = track.pendulum && evaluatePendulum(track.pendulum, state.time);
-  const unsafe = (x: number, y: number) =>
-    state.cars.some(c => c.alive && Math.hypot(c.x - x, c.y - y) < 50) ||
-    state.props.some(p => p.active && Math.hypot(p.x - x, p.y - y) < p.radius + 26) ||
-    state.pickups.some(p => p.active && Math.hypot(p.x - x, p.y - y) < 42) ||
-    track.hazardSwitches.some(sw => Math.hypot(sw.x - x, sw.y - y) < sw.radius + 22) ||
-    state.mines.some(m => Math.hypot(m.x - x, m.y - y) < MINE_TRIGGER_RADIUS + 24) ||
-    state.debris.some(d => d.active && Math.hypot(d.x - x, d.y - y) < d.radius + 24) ||
-    state.surfaceZones.some(z => z.kind !== 'slag_crust' && touchesZone(z, x, y, 24)) ||
-    (track.drawbridge && Math.hypot(track.drawbridge.x - x, track.drawbridge.y - y) < 135) ||
-    (track.trainCrossing && Math.hypot(track.trainCrossing.x - x, track.trainCrossing.y - y) < 85) ||
-    (ball && Math.hypot(ball.x - x, ball.y - y) < 75);
-
-  for (const offset of [0, -55, 55, -110, 110, -165, 165, -220, -275]) {
-    const s = sampleSplineAtDistance(track, target + offset);
-    for (const lateral of [0, -55, 55]) {
-      const x = s.x + s.nx * lateral;
-      const y = s.y + s.ny * lateral;
-      if (unsafe(x, y) && offset !== -275) continue;
-      car.x = x;
-      car.y = y;
-      car.angle = Math.atan2(s.ty, s.tx);
-      car.splineDist = s.dist;
-      car.raceProgress = target + offset;
-      // Skip sectors behind the spawn without awarding points twice.
-      const count = track.checkpoints.length;
-      const completed = Math.floor(car.raceProgress / track.totalLength);
-      const station = car.raceProgress - completed * track.totalLength;
-      const passed = completed * count + track.checkpoints.filter(cp => cp.splineDist <= station).length;
-      if (passed > car.totalCheckpoints) {
-        car.totalCheckpoints = passed;
-        car.nextCheckpoint = passed % count;
-        car.lap = Math.floor((passed - 1) / count) + 1;
-      }
-      return;
-    }
+export function rankCars(state: GameState): CarState[] {
+  const cars = [...state.cars];
+  if (state.config.mode === 'race') {
+    return cars.sort((a, b) =>
+      b.lap - a.lap ||
+      b.totalCheckpoints - a.totalCheckpoints ||
+      b.raceProgress - a.raceProgress ||
+      b.score - a.score ||
+      b.kills - a.kills
+    );
   }
+  return cars.sort((a, b) =>
+    b.score - a.score ||
+    b.kills - a.kills ||
+    b.roundWins - a.roundWins ||
+    b.raceProgress - a.raceProgress
+  );
 }
 
 function respawnCar(state: GameState, car: CarState, track: TrackDefinition): void {
   const spec = CAR_CLASSES[car.carClass];
   if (track.isArena && track.arenaCenter && track.arenaBaseRadius) {
-    const idx = Math.max(0, state.cars.findIndex((c) => c.id === car.id));
-    const spawn = getSpawnTransform(track, idx, state.cars.length);
-    car.x = spawn.x;
-    car.y = spawn.y;
-    car.angle = spawn.angle;
-    car.splineDist = spawn.splineDist;
-  } else if (state.config.mode === 'race') {
-    placeBehindPack(state, car, track);
+    const dx = car.x - track.arenaCenter.x;
+    const dy = car.y - track.arenaCenter.y;
+    const dist = Math.hypot(dx, dy);
+    const maxDist = Math.max(40, state.arenaRadius - spec.radius - 16);
+    if (dist > maxDist && dist > 0.001) {
+      car.x = track.arenaCenter.x + (dx / dist) * maxDist;
+      car.y = track.arenaCenter.y + (dy / dist) * maxDist;
+      car.angle = Math.atan2(-dy, -dx);
+    }
   } else {
-    const prevCpIdx =
-      (car.nextCheckpoint - 1 + track.checkpoints.length) % track.checkpoints.length;
-    const cp = track.checkpoints[prevCpIdx];
-    car.x = cp.x;
-    car.y = cp.y;
-    car.angle = Math.atan2(cp.ty, cp.tx);
-    car.splineDist = cp.splineDist;
+    // Reset right where the car was destroyed. Only step back off an open drawbridge gap
+    // or nudge inside the track barrier so the driver is never stuck out of bounds.
+    let steppedOffBridge = false;
+    if (track.drawbridge) {
+      const db = track.drawbridge;
+      const dx = car.x - db.x;
+      const dy = car.y - db.y;
+      const cos = Math.cos(-db.angle);
+      const sin = Math.sin(-db.angle);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      const onBypassLane = Math.abs(ly - db.bypassOffsetY) <= db.bypassWidth * 0.55;
+      if (!onBypassLane && Math.abs(lx) <= db.gapLength * 0.55) {
+        const approach = sampleSplineAtDistance(track, car.splineDist - (db.gapLength * 0.55 + 32));
+        car.x = approach.x;
+        car.y = approach.y;
+        car.angle = Math.atan2(approach.ty, approach.tx);
+        car.splineDist = approach.dist;
+        steppedOffBridge = true;
+      }
+    }
+    if (!steppedOffBridge) {
+      const cut = queryShortcutLane(track.shortcuts, car.x, car.y);
+      if (cut && cut.dist <= cut.lane.halfWidth + 14) {
+        car.shortcutId = cut.lane.id;
+        car.angle = Math.atan2(cut.ty, cut.tx);
+        car.splineDist = cut.lane.entryDist + cut.fraction * (cut.lane.exitDist - cut.lane.entryDist);
+      } else {
+        car.shortcutId = null;
+        const q = queryTrackPoint(track, car.x, car.y);
+        const maxDist = q.barrierDist - spec.radius;
+        if (q.distFromCenter > maxDist) {
+          const excess = q.distFromCenter - maxDist;
+          car.x += q.pushX * excess;
+          car.y += q.pushY * excess;
+        }
+        car.angle = Math.atan2(q.nearestSample.ty, q.nearestSample.tx);
+        car.splineDist = advanceTrackDistance(track, car.x, car.y, car.splineDist);
+      }
+    } else {
+      car.shortcutId = null;
+    }
+    car.raceProgress = unwrapProgress(car, track);
   }
   car.vx = 0;
   car.vy = 0;
@@ -1193,7 +1214,6 @@ function respawnCar(state: GameState, car: CarState, track: TrackDefinition): vo
   car.alive = true;
   car.respawnTimer = 0;
   car.shieldTimer = state.config.mode === 'race' ? 2 : SPAWN_SHIELD_TIME;
-  car.shortcutId = null;
   car.drifting = false;
   car.incomingMissileDist = 0;
   car.drafting = false;
@@ -1278,6 +1298,27 @@ function fireSpecialWeapon(state: GameState, ctx: SimContext, car: CarState): vo
       ttl: MISSILE_TTL,
     });
     pushEvent(state, ctx, 'missile_launch', mx, my, { actorId: car.id });
+    car.weaponAmmo -= 1;
+  } else if (car.weapon === 'blue_shell') {
+    const mx = car.x + fx * 28;
+    const my = car.y + fy * 28;
+    const leader = state.config.mode === 'boss_raid' && state.boss?.alive
+      ? 'boss'
+      : rankCars(state).find((c) => c.id !== car.id && c.alive && !c.eliminated)?.id ?? null;
+    state.missiles.push({
+      id: ctx.nextEntityId++,
+      ownerId: car.id,
+      x: mx,
+      y: my,
+      vx: fx * BLUE_SHELL_SPEED,
+      vy: fy * BLUE_SHELL_SPEED,
+      angle: car.angle,
+      splineDist: car.splineDist,
+      targetId: leader,
+      ttl: BLUE_SHELL_TTL,
+      kind: 'blue_shell',
+    });
+    pushEvent(state, ctx, 'missile_launch', mx, my, { actorId: car.id, label: 'BLUE SHELL!' });
     car.weaponAmmo -= 1;
   } else if (car.weapon === 'orbit_missiles') {
     car.orbitMissiles = [];
@@ -2000,12 +2041,7 @@ function buildRoastAwards(state: GameState): MatchAward[] {
 }
 
 function finishMatch(state: GameState): void {
-  let topCar: CarState | null = null;
-  for (const c of state.cars) {
-    if (!topCar || c.score > topCar.score || (c.score === topCar.score && c.kills > topCar.kills)) {
-      topCar = c;
-    }
-  }
+  const topCar = rankCars(state)[0] ?? null;
   state.phase = 'finished';
   state.phaseTimer = POST_MATCH_SEC;
   state.winnerId = topCar ? topCar.id : null;
@@ -2346,33 +2382,36 @@ function stepCrownMode(state: GameState, ctx: SimContext, track: TrackDefinition
 function stepCheckpoints(state: GameState, ctx: SimContext, car: CarState, track: TrackDefinition, before: number): void {
   // Progress already follows each service road through to its merge. Award
   // distance in order regardless of the lane, including the shoulders.
-  const cp = track.checkpoints[car.nextCheckpoint];
-  const lapStart = Math.floor(car.totalCheckpoints / track.checkpoints.length) * track.totalLength;
-  const target = lapStart + cp.splineDist;
-  if (before > target || car.raceProgress < target || car.raceProgress <= before) return;
+  if (car.raceProgress <= before) return;
+  for (let steps = 0; steps < track.checkpoints.length; steps++) {
+    const cp = track.checkpoints[car.nextCheckpoint];
+    const lapStart = Math.floor(car.totalCheckpoints / track.checkpoints.length) * track.totalLength;
+    const target = lapStart + cp.splineDist;
+    if (car.raceProgress < target || before > target) return;
 
-  const completedLap = cp.index === 0 && car.totalCheckpoints > 0;
-  car.totalCheckpoints++;
-  car.nextCheckpoint = (cp.index + 1) % track.checkpoints.length;
-  if (state.config.mode === 'race') {
-    const claimKey = `${car.lap}:${cp.index}`;
-    const isFirst = !state.checkpointFirstLapClaimed[claimKey];
-    state.checkpointFirstLapClaimed[claimKey] = true;
-    const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
-    car.score += pts;
-    car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
-    pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
-      actorId: car.id, value: pts, label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
-    });
-    if (completedLap) {
-      car.score += POINTS_LAP;
-      pushEvent(state, ctx, 'lap', car.x, car.y, {
-        actorId: car.id, value: POINTS_LAP, label: `LAP ${car.lap + 1} +${POINTS_LAP}`,
+    const completedLap = cp.index === 0 && car.totalCheckpoints > 0;
+    car.totalCheckpoints++;
+    car.nextCheckpoint = (cp.index + 1) % track.checkpoints.length;
+    if (state.config.mode === 'race') {
+      const claimKey = `${car.lap}:${cp.index}`;
+      const isFirst = !state.checkpointFirstLapClaimed[claimKey];
+      state.checkpointFirstLapClaimed[claimKey] = true;
+      const pts = POINTS_CHECKPOINT + (isFirst ? POINTS_CHECKPOINT_FIRST : 0);
+      car.score += pts;
+      car.nitro = Math.min(CAR_MAX_NITRO, car.nitro + 12);
+      pushEvent(state, ctx, 'checkpoint', car.x, car.y, {
+        actorId: car.id, value: pts, label: isFirst ? `+${pts} FIRST!` : `+${pts}`,
       });
-      pushFeed(state, ctx, `${car.name} finished Lap ${car.lap} (+${POINTS_LAP})`, car.color);
+      if (completedLap) {
+        car.score += POINTS_LAP;
+        pushEvent(state, ctx, 'lap', car.x, car.y, {
+          actorId: car.id, value: POINTS_LAP, label: `LAP ${car.lap + 1} +${POINTS_LAP}`,
+        });
+        pushFeed(state, ctx, `${car.name} finished Lap ${car.lap} (+${POINTS_LAP})`, car.color);
+      }
     }
+    if (completedLap) car.lap++;
   }
-  if (completedLap) car.lap++;
 }
 
 function tryDemo(state: GameState, ctx: SimContext, attacker: CarState, victim: CarState, nx: number, ny: number): boolean {
@@ -2495,11 +2534,11 @@ export function stepSimulation(
 
   // Update Most-Wanted Bounty leader (in non-coop modes)
   if (state.config.mode !== 'boss_raid' && state.config.mode !== 'leash') {
-    let leader: CarState | null = null;
-    for (const c of state.cars) {
-      if (!leader || c.score > leader.score) leader = c;
-    }
-    state.bountyCarId = leader && leader.score >= 80 ? leader.id : null;
+    const leader = rankCars(state)[0] ?? null;
+    const qualified = leader && (state.config.mode === 'race'
+      ? leader.totalCheckpoints >= 2 || leader.score >= 80
+      : leader.score >= 80);
+    state.bountyCarId = qualified ? leader.id : null;
   } else {
     state.bountyCarId = null;
   }
@@ -3231,7 +3270,7 @@ export function stepSimulation(
         car.hp = Math.min(car.maxHp, car.hp + 35);
         pushEvent(state, ctx, 'pickup', drop.x, drop.y, { actorId: car.id, label: 'GOLD LOOT +40!' });
         pushFeed(state, ctx, `${car.name} smashed the Gold Supply Drop!`, '#ffd60a');
-        const lootKinds: PickupKind[] = ['ripsaw', 'emp_pulse', 'track_missile', 'orbit_missiles'];
+        const lootKinds: PickupKind[] = ['track_missile', 'blue_shell', 'ripsaw', 'emp_pulse', 'orbit_missiles'];
         for (let k = 0; k < 2; k++) {
           const ang = nextRand(ctx) * Math.PI * 2;
           state.pickups.push({
@@ -3377,29 +3416,49 @@ export function stepSimulation(
     }
   }
 
-  // 4. Track-Following Missiles
+  // 4. Track-Following Missiles & Leader-Hunting Blue Shells
   for (let i = state.missiles.length - 1; i >= 0; i--) {
     const m = state.missiles[i];
+    const isBlue = m.kind === 'blue_shell';
+    const speed = isBlue ? BLUE_SHELL_SPEED : MISSILE_SPEED;
+    const turnRate = isBlue ? BLUE_SHELL_TURN_RATE : MISSILE_TURN_RATE;
+    const hitRadius = isBlue ? BLUE_SHELL_HIT_RADIUS : MISSILE_HIT_RADIUS;
+    const blastRadius = isBlue ? BLUE_SHELL_BLAST_RADIUS : MISSILE_BLAST_RADIUS;
+    const damage = isBlue ? BLUE_SHELL_DAMAGE : MISSILE_DAMAGE;
+    const knockback = isBlue ? BLUE_SHELL_KNOCKBACK : MISSILE_KNOCKBACK;
+
     m.ttl -= dt;
     if (m.ttl <= 0) {
-      pushEvent(state, ctx, 'explosion', m.x, m.y, { value: 45, actorId: m.ownerId });
+      pushEvent(state, ctx, 'explosion', m.x, m.y, { value: isBlue ? 70 : 45, actorId: m.ownerId });
       state.missiles.splice(i, 1);
       continue;
     }
 
+    let blueTarget: CarState | undefined;
     if (!m.flared) {
-      m.splineDist = (m.splineDist + MISSILE_SPEED * dt) % track.totalLength;
-      const lookSample = sampleSplineAtDistance(track, m.splineDist + 125);
+      m.splineDist = (m.splineDist + speed * dt) % track.totalLength;
+      const lookSample = sampleSplineAtDistance(track, m.splineDist + (isBlue ? 145 : 125));
       let targetX = lookSample.x;
       let targetY = lookSample.y;
       m.targetId = null;
 
       if (state.config.mode === 'boss_raid' && state.boss?.alive) {
         const d = Math.hypot(state.boss.x - m.x, state.boss.y - m.y);
-        if (d < 520) {
+        if (isBlue || d < 520) {
           targetX = state.boss.x;
           targetY = state.boss.y;
           m.targetId = 'boss';
+        }
+      } else if (isBlue) {
+        // Blue shells always hunt the current 1st-place rival and ignore everyone else along the way.
+        blueTarget = rankCars(state).find((c) => c.id !== m.ownerId && c.alive && !c.eliminated);
+        if (blueTarget) {
+          m.targetId = blueTarget.id;
+          const dist = Math.hypot(blueTarget.x - m.x, blueTarget.y - m.y);
+          if (track.isArena || dist < 420) {
+            targetX = blueTarget.x + blueTarget.vx * 0.1;
+            targetY = blueTarget.y + blueTarget.vy * 0.1;
+          }
         }
       } else {
         let bestScore = Infinity;
@@ -3424,27 +3483,31 @@ export function stepSimulation(
 
       const desiredAngle = Math.atan2(targetY - m.y, targetX - m.x);
       const deltaAngle = normalizeAngle(desiredAngle - m.angle);
-      const maxTurn = MISSILE_TURN_RATE * dt;
+      const maxTurn = turnRate * dt;
       m.angle = normalizeAngle(m.angle + clamp(deltaAngle, -maxTurn, maxTurn));
     }
 
-    m.vx = Math.cos(m.angle) * MISSILE_SPEED;
-    m.vy = Math.sin(m.angle) * MISSILE_SPEED;
+    m.vx = Math.cos(m.angle) * speed;
+    m.vy = Math.sin(m.angle) * speed;
     m.x += m.vx * dt;
     m.y += m.vy * dt;
     m.splineDist = advanceTrackDistance(track, m.x, m.y, m.splineDist, 320);
 
     let exploded = false;
-    if (hitSwitchOrCrust(state, ctx, track, m, 10) ||
+    if ((!isBlue && hitSwitchOrCrust(state, ctx, track, m, 10)) ||
         (state.boss?.alive && Math.hypot(state.boss.x - m.x, state.boss.y - m.y) <= 58)) {
-      detonateArea(state, ctx, m.x, m.y, MISSILE_BLAST_RADIUS, MISSILE_DAMAGE, MISSILE_KNOCKBACK, m.ownerId);
+      detonateArea(state, ctx, m.x, m.y, blastRadius, damage, knockback, m.ownerId);
       exploded = true;
     }
     if (!exploded) {
-      for (const car of state.cars) {
+      const candidates = isBlue ? (blueTarget ? [blueTarget] : []) : state.cars;
+      for (const car of candidates) {
         if (car.id === m.ownerId || !car.alive) continue;
-        if (Math.hypot(car.x - m.x, car.y - m.y) <= MISSILE_HIT_RADIUS + CAR_CLASSES[car.carClass].radius * 0.5) {
-          detonateArea(state, ctx, m.x, m.y, MISSILE_BLAST_RADIUS, MISSILE_DAMAGE, MISSILE_KNOCKBACK, m.ownerId, car.id);
+        if (Math.hypot(car.x - m.x, car.y - m.y) <= hitRadius + CAR_CLASSES[car.carClass].radius * 0.5) {
+          detonateArea(state, ctx, m.x, m.y, blastRadius, damage, knockback, m.ownerId, car.id);
+          if (isBlue) {
+            pushEvent(state, ctx, 'announce', car.x, car.y, { actorId: m.ownerId, targetId: car.id, label: 'BLUE SHELL!' });
+          }
           exploded = true;
           break;
         }
@@ -3522,6 +3585,7 @@ export function stepSimulation(
         const ammoMap: Record<SpecialWeaponType, number> = {
           mine: MINE_AMMO,
           track_missile: MISSILE_AMMO,
+          blue_shell: BLUE_SHELL_AMMO,
           orbit_missiles: 1,
           caltrops: CALTROPS_AMMO,
           oil_slick: OIL_AMMO,
@@ -3531,6 +3595,7 @@ export function stepSimulation(
         const labelMap: Record<SpecialWeaponType, string> = {
           mine: 'MINES x3',
           track_missile: 'MISSILES x2',
+          blue_shell: 'BLUE SHELL',
           orbit_missiles: 'ORBIT x3',
           caltrops: 'SPIKES x2',
           oil_slick: 'OIL SLICK x2',
@@ -3574,7 +3639,9 @@ export function stepSimulation(
   }
 
   // 8. Match end & 1-HP Sudden-Death Overtime check!
-  const lapFinisher = state.config.mode === 'race' ? state.cars.find((c) => c.lap > targetLaps) : undefined;
+  const lapFinisher = state.config.mode === 'race'
+    ? rankCars(state).find((c) => c.lap > targetLaps)
+    : undefined;
   if (lapFinisher) {
     lapFinisher.score += POINTS_FINISH_FIRST;
     pushFeed(
@@ -3593,8 +3660,11 @@ export function stepSimulation(
       (state.config.mode === 'race' || state.config.mode === 'crown') &&
       state.cars.length >= 2
     ) {
-      const sorted = [...state.cars].sort((a, b) => b.score - a.score);
-      if (sorted[0].score - sorted[1].score <= 25) {
+      const sorted = rankCars(state);
+      const closeFinish = state.config.mode === 'race'
+        ? sorted[0].lap === sorted[1].lap && Math.abs(sorted[0].raceProgress - sorted[1].raceProgress) <= 220
+        : sorted[0].score - sorted[1].score <= 25;
+      if (closeFinish) {
         state.suddenDeath = true;
         state.phaseTimer = SUDDEN_DEATH_SEC;
         for (const c of state.cars) {

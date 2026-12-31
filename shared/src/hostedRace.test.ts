@@ -94,6 +94,7 @@ describe('Room rules shared by WebRTC and Wi-Fi hosts', () => {
     expect(car.fireHeld).toBe(true);
     race.state.phaseTimer = DT;
     race.state.cars[0].score = 900;
+    race.state.cars[0].lap = 2;
     race.broadcastState();
     race.tick();
     race.handleCommand('guest', { type: 'rematch' });

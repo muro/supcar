@@ -104,18 +104,17 @@ export class Landscape {
   private readonly camera = new PerspectiveCamera(30, 1, 1, 12000);
   private readonly transform = new Matrix4();
   private readonly scale = new Vector3();
-  private readonly layers = new Map<Kind, { mesh: InstancedMesh; plants: SceneryObject[]; margin: number }>();
-  private readonly surface = new ShaderMaterial({
-    side: DoubleSide, vertexShader, fragmentShader,
-    uniforms: {
-      snow: { value: 0 }, rain: { value: 0 }, seconds: { value: 0 }, bend: { value: 0 },
-      night: { value: 0 }, windows: { value: 0 }, overcast: { value: 0 }, wind: { value: 0 },
-      branches: { value: null as Texture | null },
-      shadow: { value: false }, villa: { value: null as CanvasTexture | null },
-    },
-  });
+  private readonly layers = new Map<Kind, { mesh: InstancedMesh; material: ShaderMaterial; plants: SceneryObject[]; margin: number }>();
+  private branchesTex: Texture | null = null;
+  private villaTex: CanvasTexture | null = null;
   private current?: TrackDefinition;
   private visibleArea?: View;
+
+  reset() {
+    this.visibleArea = undefined;
+    if (this.branchesTex) this.branchesTex.needsUpdate = true;
+    if (this.villaTex) this.villaTex.needsUpdate = true;
+  }
 
   private populate(track: TrackDefinition) {
     this.current = track;
@@ -123,6 +122,7 @@ export class Landscape {
     for (const layer of this.layers.values()) {
       layer.mesh.dispose();
       layer.mesh.geometry.dispose();
+      layer.material.dispose();
     }
     this.layers.clear();
     this.scene.clear();
@@ -130,18 +130,25 @@ export class Landscape {
     for (const kind of Object.keys(flexibility) as Kind[]) {
       const plants = layout.filter(o => o.kind === kind);
       if (!plants.length) continue;
-      const mesh = new InstancedMesh(gardenModel(kind), this.surface, plants.length);
+      // Each layer owns its own ShaderMaterial and bend uniform so rigid buildings and foliage never swap textures.
+      const material = new ShaderMaterial({
+        side: DoubleSide, vertexShader, fragmentShader,
+        uniforms: {
+          snow: { value: 0 }, rain: { value: 0 }, seconds: { value: 0 },
+          night: { value: 0 }, windows: { value: 0 }, overcast: { value: 0 }, wind: { value: 0 },
+          branches: { value: this.branchesTex },
+          shadow: { value: false }, villa: { value: this.villaTex },
+          bend: { value: flexibility[kind] },
+        },
+      });
+      const mesh = new InstancedMesh(gardenModel(kind), material, plants.length);
       mesh.frustumCulled = false;
-      mesh.onBeforeRender = () => {
-        this.surface.uniforms.bend.value = flexibility[kind];
-        this.surface.uniformsNeedUpdate = true;
-      };
       // Include the projection of high points and their shadows in the bounds.
       // The villa's origin is the corner of its terrace, not its center.
       mesh.geometry.computeBoundingBox();
       const { min, max } = mesh.geometry.boundingBox!;
       const reach = Math.hypot(Math.max(-min.x, max.x), Math.max(-min.z, max.z));
-      this.layers.set(kind, { mesh, plants, margin: reach + max.y * (1 + 2 * flexibility[kind]) });
+      this.layers.set(kind, { mesh, material, plants, margin: reach + max.y * (1 + 2 * flexibility[kind]) });
       this.scene.add(mesh);
     }
   }
@@ -180,19 +187,27 @@ export class Landscape {
     const { branches, villa, seconds, conditions } = frame;
     const { rain, wind, snow, snowfall, night, dusk } = conditions;
     if (this.current !== track) this.populate(track);
-    const uniforms = this.surface.uniforms;
-    if (!uniforms.branches.value) {
-      uniforms.branches.value = new Texture(branches);
-      uniforms.branches.value.needsUpdate = true;
+    if (!this.branchesTex) {
+      this.branchesTex = new Texture(branches);
+      this.branchesTex.needsUpdate = true;
     }
-    if (!uniforms.villa.value) uniforms.villa.value = new CanvasTexture(villa);
-    uniforms.wind.value = wind;
-    uniforms.overcast.value = Math.max(rain, snowfall);
-    uniforms.night.value = night ? 1 : 0;
-    uniforms.windows.value = night ? 1 : dusk ? 0.84 : Math.max(rain, snowfall) * 0.66;
-    uniforms.seconds.value = seconds;
-    uniforms.rain.value = rain;
-    uniforms.snow.value = snow ? 1 : 0;
+    if (!this.villaTex) this.villaTex = new CanvasTexture(villa);
+    const overcast = Math.max(rain, snowfall);
+    const nightVal = night ? 1 : 0;
+    const windowsVal = night ? 1 : dusk ? 0.84 : overcast * 0.66;
+    const snowVal = snow ? 1 : 0;
+    for (const { material } of this.layers.values()) {
+      const u = material.uniforms;
+      u.branches.value = this.branchesTex;
+      u.villa.value = this.villaTex;
+      u.wind.value = wind;
+      u.overcast.value = overcast;
+      u.night.value = nightVal;
+      u.windows.value = windowsVal;
+      u.seconds.value = seconds;
+      u.rain.value = rain;
+      u.snow.value = snowVal;
+    }
     const { left, right, top, bottom } = view;
     const distance = Math.max(2650, (right - left) * 2, (bottom - top) * 2);
     this.camera.aspect = (right - left) / (bottom - top);
@@ -205,11 +220,11 @@ export class Landscape {
 
     // Draw the same bent geometry projected onto the ground first, then the
     // visible models. Keep one depth buffer and one WebGL context for the race.
-    uniforms.shadow.value = true;
+    for (const { material } of this.layers.values()) material.uniforms.shadow.value = true;
     gl.render(this.scene, this.camera);
     gl.autoClear = false;
     try {
-      uniforms.shadow.value = false;
+      for (const { material } of this.layers.values()) material.uniforms.shadow.value = false;
       gl.render(this.scene, this.camera);
     } finally {
       gl.autoClear = true;

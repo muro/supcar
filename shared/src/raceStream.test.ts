@@ -211,6 +211,7 @@ describe('Compact race updates', () => {
     state.phase = 'racing';
     state.phaseTimer = DT / 2;
     state.cars[0].score = 500;
+    state.cars[0].lap = 2;
     reader.receive(stream.snapshot());
     const final = stream.step();
     expect(state.phase).toBe('finished');

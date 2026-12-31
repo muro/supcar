@@ -1,7 +1,7 @@
 import { snowCover, SURFACES } from './surfaces.js';
 import { CAR_CLASSES, CarState, GameState, MATCH_DURATION_SEC, PlayerInput, TICK_RATE } from './types.js';
 import { evaluateDrawbridge, evaluateTrainCrossing, shortcutPoint, sampleSplineAtDistance, TRACKS } from './tracks.js';
-import { clamp, normalizeAngle } from './physics.js';
+import { clamp, normalizeAngle, rankCars } from './physics.js';
 
 export function computeBotInput(state: GameState, bot: CarState, dt: number): PlayerInput {
   const track = TRACKS[state.config.trackId];
@@ -317,9 +317,16 @@ export function computeBotInput(state: GameState, bot: CarState, dt: number): Pl
     boost = true;
   }
 
-  // Special weapon trigger logic across all 7 weapons!
+  // Special weapon trigger logic across all 8 weapons!
   if (react && mode !== 'bomb_tag' && bot.weapon) {
-    if (bot.weapon === 'track_missile' || bot.weapon === 'ripsaw') {
+    if (bot.weapon === 'blue_shell') {
+      if (mode === 'boss_raid' && state.boss?.alive) {
+        fire = true;
+      } else {
+        const leader = rankCars(state).find((c) => c.alive && !c.eliminated);
+        if (leader && leader.id !== bot.id) fire = true;
+      }
+    } else if (bot.weapon === 'track_missile' || bot.weapon === 'ripsaw') {
       if (mode === 'boss_raid' && state.boss?.alive && Math.hypot(state.boss.x - bot.x, state.boss.y - bot.y) < 420) {
         fire = true;
       } else {

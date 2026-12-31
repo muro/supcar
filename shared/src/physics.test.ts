@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BLUE_SHELL_DAMAGE,
   CAR_CLASSES,
   SURFACES,
   CAR_MAX_HP,
@@ -17,11 +18,14 @@ import {
   MATCH_DURATION_SEC,
   MG_LOCK_DELAY,
   ORBIT_COUNT,
+  pickWeightedKind,
+  PickupKind,
   PlayerInput,
   POINTS_CHECKPOINT,
   POINTS_CHECKPOINT_FIRST,
   POINTS_KILL,
   queryTrackPoint,
+  rankCars,
   REPAIR_AMOUNT,
   resetCarsForMatch,
   sampleSplineAtDistance,
@@ -787,57 +791,136 @@ describe('SUPCAR shared simulation', () => {
 
 describe('Pack racing', () => {
   it.each([
-    ['amiga_circuit', 0.61, 4],
-    ['drawbridge_gorge', 0.58, 6],
-  ] as const)('uses actual sector distances when respawning on %s', (id, fraction, next) => {
+    ['amiga_circuit', 0.35],
+    ['drawbridge_gorge', 0.25],
+  ] as const)('respawns in place where destroyed on %s without teleporting to the pack', (id, fraction) => {
     const f = makeRaceState(id);
-    const { p1, p2, track } = f;
-    const target = (1 + fraction) * track.totalLength;
-    place(f, p2, target + 240);
-    Object.assign(p1, { alive: false, respawnTimer: DT, deaths: 1 });
-    runTicks(f, 1);
-    expect(p1.raceProgress).toBeCloseTo(target);
-    expect(p1.nextCheckpoint).toBe(next);
-    expect(p1.totalCheckpoints).toBe(track.checkpoints.length + next);
-    expect(p1.lap).toBe(2);
-    expect(p1.score).toBe(0);
-  });
-
-  it('uses the upper median of a split pack and avoids respawning on another car', () => {
-    const f = makeRaceState();
-    const { p1, p2, track, state } = f;
-    p1.alive = false;
-    place(f, p2, 3340);
-    for (const distance of [3100, 2860, 800]) {
-      const rival = createCarState({
-        id: String(distance), name: 'BOT', color: '#fff', track, isBot: true, slotIndex: state.cars.length,
-      });
-      place(f, rival, distance);
-      state.cars.push(rival);
-    }
-    runTicks(f, 1);
-    expect(p1.raceProgress).toBeCloseTo(2860);
-    for (const other of state.cars.slice(1)) {
-      expect(Math.hypot(other.x - p1.x, other.y - p1.y)).toBeGreaterThan(45);
-    }
-  });
-
-  it('respawns near the live pack with fresh nitro and a shield, without scoring skipped sectors', () => {
-    const f = makeRaceState();
     const { p1, p2, state, track } = f;
-    place(f, p2, 3270);
-    p1.alive = false;
-    p1.respawnTimer = DT;
-    p1.nitro = 2;
+    const wreckDist = fraction * track.totalLength;
+    place(f, p1, wreckDist);
+    place(f, p2, wreckDist + 1800);
+    const wreckX = p1.x;
+    const wreckY = p1.y;
+    const wreckProgress = p1.raceProgress;
+    const wreckCp = p1.nextCheckpoint;
+    const wreckTotalCp = p1.totalCheckpoints;
+    const wreckLap = p1.lap;
+    Object.assign(p1, { alive: false, respawnTimer: DT, deaths: 1, nitro: 2 });
     runTicks(f, 1);
     expect(p1.alive).toBe(true);
-    expect(p2.raceProgress - p1.raceProgress).toBeCloseTo(240, 0);
+    expect(Math.hypot(p1.x - wreckX, p1.y - wreckY)).toBeLessThan(2);
+    expect(p1.raceProgress).toBeCloseTo(wreckProgress, 0);
+    expect(p1.nextCheckpoint).toBe(wreckCp);
+    expect(p1.totalCheckpoints).toBe(wreckTotalCp);
+    expect(p1.lap).toBe(wreckLap);
     expect(p1.shieldTimer).toBe(2);
     expect(p1.nitro).toBe(65);
-    expect(queryTrackPoint(track, p1.x, p1.y).isOnRoad).toBe(true);
-    expect(p1.nextCheckpoint).toBe(3);
     expect(p1.score).toBe(0);
     expect(state.events.some(e => e.type === 'checkpoint' && e.actorId === p1.id)).toBe(false);
+  });
+
+  it('steps back just clear of the drawbridge gap if destroyed over open water', () => {
+    const f = makeRaceState('drawbridge_gorge');
+    const { p1, track } = f;
+    const db = track.drawbridge!;
+    p1.x = db.x;
+    p1.y = db.y;
+    p1.splineDist = queryTrackPoint(track, db.x, db.y).nearestSample.dist;
+    p1.raceProgress = p1.splineDist;
+    Object.assign(p1, { alive: false, respawnTimer: DT, deaths: 1 });
+    runTicks(f, 1);
+    expect(p1.alive).toBe(true);
+    const dx = p1.x - db.x;
+    const dy = p1.y - db.y;
+    const along = dx * Math.cos(-db.angle) - dy * Math.sin(-db.angle);
+    expect(Math.abs(along)).toBeGreaterThan(db.gapLength * 0.5);
+    expect(Math.hypot(p1.x - db.x, p1.y - db.y)).toBeLessThan(db.gapLength + 120);
+    expect(queryTrackPoint(track, p1.x, p1.y).isOnRoad).toBe(true);
+  });
+
+  it('nudges a car wrecked past the barrier back inside right beside the wreck spot', () => {
+    const f = makeRaceState('amiga_circuit');
+    const { p1, track } = f;
+    place(f, p1, 900);
+    const q = queryTrackPoint(track, p1.x, p1.y);
+    const spec = CAR_CLASSES[p1.carClass];
+    const roadX = p1.x;
+    const roadY = p1.y;
+    p1.x += q.nearestSample.nx * (q.barrierDist + 25);
+    p1.y += q.nearestSample.ny * (q.barrierDist + 25);
+    Object.assign(p1, { alive: false, respawnTimer: DT, deaths: 1 });
+    runTicks(f, 1);
+    const after = queryTrackPoint(track, p1.x, p1.y);
+    expect(after.distFromCenter).toBeLessThanOrEqual(after.barrierDist - spec.radius + 1);
+    expect(Math.hypot(p1.x - roadX, p1.y - roadY)).toBeLessThan(after.barrierDist + 5);
+  });
+
+  it('ranks race positions and winner by lap and track progress rather than score', () => {
+    const f = makeRaceState('amiga_circuit', 'race');
+    const { p1, p2, state, track } = f;
+    state.config.laps = 2;
+    place(f, p1, track.totalLength * 2 - 40, 260);
+    p1.lap = 2;
+    p1.totalCheckpoints = track.checkpoints.length * 2;
+    p1.nextCheckpoint = 0;
+    p1.score = 100;
+
+    place(f, p2, track.totalLength * 1.4, 200);
+    p2.lap = 2;
+    p2.totalCheckpoints = track.checkpoints.length + 2;
+    p2.nextCheckpoint = 2;
+    p2.score = 950;
+
+    expect(rankCars(state).map(c => c.id)).toEqual([p1.id, p2.id]);
+    runTicks(f, 20, drive({ throttle: 1 }));
+    expect(state.phase).toBe('finished');
+    expect(state.winnerId).toBe(p1.id);
+    expect(rankCars(state)[0].id).toBe(p1.id);
+  });
+
+  it('sends blue shells past intermediate cars directly into 1st place', () => {
+    const f = makeRaceState('amiga_circuit', 'race');
+    const { p1, p2, state, track } = f;
+    const p3 = createCarState({
+      id: 'p3', name: 'LEADER', color: '#ffd60a', isBot: false, slotIndex: 2, track,
+    });
+    state.cars.push(p3);
+    place(f, p1, 200);
+    place(f, p2, 720);
+    place(f, p3, 1240);
+    p1.weapon = 'blue_shell';
+    p1.weaponAmmo = 1;
+
+    runTicks(f, 1, drive({ fire: true }));
+    expect(state.missiles).toHaveLength(1);
+    expect(state.missiles[0].kind).toBe('blue_shell');
+    expect(state.missiles[0].targetId).toBe(p3.id);
+
+    const p2HpBefore = p2.hp;
+    const p3HpBefore = p3.hp;
+    runTicks(f, 130);
+    expect(p2.hp).toBe(p2HpBefore);
+    expect(p3.hp).toBeLessThanOrEqual(p3HpBefore - BLUE_SHELL_DAMAGE);
+    expect(state.events.some(e => e.type === 'announce' && e.label === 'BLUE SHELL!')).toBe(true);
+  });
+
+  it('drops substantially more forward weapons than rear traps', () => {
+    const ctx = createSimContext(7);
+    const pool: PickupKind[] = [
+      'track_missile', 'blue_shell', 'mine', 'orbit_missiles', 'caltrops',
+      'oil_slick', 'ripsaw', 'emp_pulse', 'repair', 'nitro',
+    ];
+    let forward = 0;
+    let rear = 0;
+    let blueShells = 0;
+    for (let i = 0; i < 2000; i++) {
+      const k = pickWeightedKind(ctx, pool);
+      if (k === 'track_missile' || k === 'ripsaw' || k === 'blue_shell') forward++;
+      if (k === 'blue_shell') blueShells++;
+      if (k === 'mine' || k === 'caltrops' || k === 'oil_slick') rear++;
+    }
+    expect(blueShells).toBeGreaterThan(150);
+    expect(forward).toBeGreaterThan(rear * 3);
   });
 
   it('adds 16 nitro/s beyond 320 px across the finish line without changing speed', () => {

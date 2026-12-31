@@ -61,6 +61,14 @@ export const MISSILE_HIT_RADIUS = 26;
 export const MISSILE_BLAST_RADIUS = 80;
 export const MISSILE_DAMAGE = 36;
 export const MISSILE_KNOCKBACK = 300;
+export const BLUE_SHELL_AMMO = 1;
+export const BLUE_SHELL_SPEED = 660;
+export const BLUE_SHELL_TURN_RATE = 8.5;
+export const BLUE_SHELL_TTL = 14;
+export const BLUE_SHELL_HIT_RADIUS = 30;
+export const BLUE_SHELL_BLAST_RADIUS = 115;
+export const BLUE_SHELL_DAMAGE = 55;
+export const BLUE_SHELL_KNOCKBACK = 380;
 export const FLARE_DODGE_WINDOW_DIST = 260; // ~0.55-0.6s warning distance for 20Hz fairness
 export const FLARE_NITRO_COST = 16;
 export const RECOVERY_NITRO_COST = 14;
@@ -134,6 +142,7 @@ export type WeatherSetting = ActiveWeather | 'dynamic';
 export type SpecialWeaponType =
   | 'mine'
   | 'track_missile'
+  | 'blue_shell'
   | 'orbit_missiles'
   | 'caltrops'
   | 'oil_slick'
@@ -508,6 +517,7 @@ export interface MissileState {
   targetId: string | null;
   ttl: number;
   flared?: boolean;
+  kind?: 'standard' | 'blue_shell';
 }
 
 export interface MineState {

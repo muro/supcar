@@ -387,6 +387,7 @@ describe('SUPCAR client systems', () => {
       for (const messages of sent.slice(1)) expect(messages.at(-1)).toBeInstanceOf(ArrayBuffer);
       host.state.phaseTimer = 0;
       host.state.cars[0].score = 500;
+      host.state.cars[0].lap = 2;
       vi.advanceTimersByTime(20);
       expect(host.state.phase).toBe('finished');
       const counts = sent.map(messages => messages.length);

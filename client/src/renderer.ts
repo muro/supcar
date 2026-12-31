@@ -1,4 +1,4 @@
-import { drawPickup } from './pickupArt.js';
+import { drawPickup, pickupColor } from './pickupArt.js';
 import { drawDaylight, drawFitting, drawStreetlights, drawTyreSpray, paintBends, paintHedgerows } from './rallyDetail.js';
 import type { ToyStudio } from './toybox/studio.js';
 import {
@@ -413,6 +413,16 @@ export class GameRenderer {
       drawStreetlights(ctx, track, view);
     }
 
+    // Render car tiles and any uncached pickup stamps into isolated 2D canvases
+    // before drawLandscape so the WebGL canvas is never mutated mid-frame after blitting scenery.
+    const visibleCar = (car: CarState) => inView(car.x, car.y, 128 + car.z);
+    if (state && this.studio?.available) {
+      this.studio.prepareRace(state.cars, visibleCar);
+      for (const p of state.pickups) {
+        if (p.active && inView(p.x, p.y, 52)) this.studio.warmPickup(pickupColor(p.kind));
+      }
+    }
+
     if (live) {
       this.studio.drawLandscape(ctx, track, view, { branches, villa, conditions, seconds: nowSec });
     }
@@ -630,9 +640,7 @@ export class GameRenderer {
       }
 
       // 8. Cars (sorted by jump height z!)
-      const visible = (car: CarState) => inView(car.x, car.y, 128 + car.z);
-      this.studio?.prepareRace(state.cars, visible);
-      const sortedCars = state.cars.filter(visible).sort((a, b) => Number(a.alive) - Number(b.alive) || a.z - b.z);
+      const sortedCars = state.cars.filter(visibleCar).sort((a, b) => Number(a.alive) - Number(b.alive) || a.z - b.z);
       for (const car of sortedCars) {
         const isLocal = car.id === localPlayerId;
         const isBounty = state.bountyCarId === car.id;
@@ -703,52 +711,108 @@ export class GameRenderer {
         ctx.restore();
       }
 
-      // 11. Track-Following Missiles
+      // 11. Track-Following Missiles & Leader-Seeking Blue Shells
       for (const m of state.missiles) {
-        if (Math.random() < 0.65) {
+        const isBlueShell = m.kind === 'blue_shell';
+        if (Math.random() < (isBlueShell ? 0.85 : 0.65)) {
           this.addParticle(
             m.x - Math.cos(m.angle) * 14,
             m.y - Math.sin(m.angle) * 14,
-            (Math.random() - 0.5) * 28,
-            (Math.random() - 0.5) * 28,
-            4.5,
-            '#cbd5e1',
-            0.28
+            (Math.random() - 0.5) * 32,
+            (Math.random() - 0.5) * 32,
+            isBlueShell ? 5.5 : 4.5,
+            isBlueShell ? '#38bdf8' : '#cbd5e1',
+            isBlueShell ? 0.34 : 0.28
           );
         }
         ctx.save();
         ctx.translate(m.x, m.y);
-        ctx.rotate(m.angle);
-        ctx.fillStyle = '#ffbe0b';
-        ctx.beginPath();
-        ctx.moveTo(-10, -3.5);
-        ctx.lineTo(-22 - Math.random() * 6, 0);
-        ctx.lineTo(-10, 3.5);
-        ctx.closePath();
-        ctx.fill();
-        const metal = ctx.createLinearGradient(0, -4, 0, 4);
-        metal.addColorStop(0, '#475066');
-        metal.addColorStop(0.32, '#ffffeb');
-        metal.addColorStop(0.65, '#acc4de');
-        metal.addColorStop(1, '#303755');
-        ctx.fillStyle = metal;
-        ctx.fillRect(-10, -4, 18, 8);
-        for (const side of [-1, 1]) {
-          ctx.fillStyle = '#eae7d3';
+        if (isBlueShell) {
+          const pulse = 0.7 + 0.3 * Math.sin(nowSec * 18);
+          ctx.fillStyle = `rgba(56, 189, 248, ${0.22 + pulse * 0.16})`;
           ctx.beginPath();
-          ctx.moveTo(-10, side * 3);
-          ctx.lineTo(-13, side * 8);
-          ctx.lineTo(-8, side * 8);
-          ctx.lineTo(-3, side * 3);
+          ctx.arc(0, 0, 22 + pulse * 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.rotate(m.angle);
+          // Mini white wings
+          ctx.fillStyle = '#f8fafc';
+          ctx.strokeStyle = '#0ea5e9';
+          ctx.lineWidth = 1.6;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(-2, side * 9);
+            ctx.lineTo(-14, side * 19);
+            ctx.lineTo(-6, side * 19);
+            ctx.lineTo(4, side * 10);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+          // Cobalt blue shell rim & dome
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1d4ed8';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // White spikes around the shell
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.2;
+          const spikes = 6;
+          for (let s = 0; s < spikes; s++) {
+            const sa = (s * Math.PI * 2) / spikes + nowSec * 10;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(sa - 0.28) * 7, Math.sin(sa - 0.28) * 7);
+            ctx.lineTo(Math.cos(sa) * 14.5, Math.sin(sa) * 14.5);
+            ctx.lineTo(Math.cos(sa + 0.28) * 7, Math.sin(sa + 0.28) * 7);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+          // Center crest
+          ctx.fillStyle = '#60a5fa';
+          ctx.beginPath();
+          ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.rotate(m.angle);
+          ctx.fillStyle = '#ffbe0b';
+          ctx.beginPath();
+          ctx.moveTo(-10, -3.5);
+          ctx.lineTo(-22 - Math.random() * 6, 0);
+          ctx.lineTo(-10, 3.5);
+          ctx.closePath();
+          ctx.fill();
+          const metal = ctx.createLinearGradient(0, -4, 0, 4);
+          metal.addColorStop(0, '#475066');
+          metal.addColorStop(0.32, '#ffffeb');
+          metal.addColorStop(0.65, '#acc4de');
+          metal.addColorStop(1, '#303755');
+          ctx.fillStyle = metal;
+          ctx.fillRect(-10, -4, 18, 8);
+          for (const side of [-1, 1]) {
+            ctx.fillStyle = '#eae7d3';
+            ctx.beginPath();
+            ctx.moveTo(-10, side * 3);
+            ctx.lineTo(-13, side * 8);
+            ctx.lineTo(-8, side * 8);
+            ctx.lineTo(-3, side * 3);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#ff3b30';
+          ctx.beginPath();
+          ctx.moveTo(8, -4.5);
+          ctx.lineTo(16, 0);
+          ctx.lineTo(8, 4.5);
+          ctx.closePath();
           ctx.fill();
         }
-        ctx.fillStyle = '#ff3b30';
-        ctx.beginPath();
-        ctx.moveTo(8, -4.5);
-        ctx.lineTo(16, 0);
-        ctx.lineTo(8, 4.5);
-        ctx.closePath();
-        ctx.fill();
         ctx.restore();
       }
     }

@@ -23,6 +23,7 @@ import {
   RECOVERY_NITRO_COST,
   RoomSummary,
   queryTrackPoint,
+  rankCars,
   snowCover,
   SURFACES,
   SpecialWeaponType,
@@ -99,6 +100,7 @@ function weaponLabel(weapon: SpecialWeaponType | null, ammo: number): { main: st
   if (!weapon) return { main: 'MG', sub: 'FIRE' };
   if (weapon === 'mine') return { main: `MINE ×${ammo}`, sub: 'DROP' };
   if (weapon === 'track_missile') return { main: `MISSILE ×${ammo}`, sub: 'LAUNCH' };
+  if (weapon === 'blue_shell') return { main: `BLUE SHELL ×${ammo}`, sub: 'HUNT 1ST' };
   if (weapon === 'caltrops') return { main: `SPIKES ×${ammo}`, sub: 'DROP' };
   if (weapon === 'oil_slick') return { main: `OIL ×${ammo}`, sub: 'SLICK' };
   if (weapon === 'ripsaw') return { main: `SAW ×${ammo}`, sub: 'RICOCHET' };
@@ -1202,7 +1204,7 @@ function bootstrap(): void {
       if (pauseDialog.open) pauseDialog.close();
       sound.updateEngine(0, false, false, false);
       sound.music.stop();
-      const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
+      const sorted = rankCars(state);
       const winner = sorted[0];
       const targetLaps = state.config.laps ?? DEFAULT_LAPS;
       const modeMeta = GAME_MODES[state.config.mode];
@@ -1212,6 +1214,8 @@ function bootstrap(): void {
         winnerHeading.textContent = state.coopVictory
           ? 'CO-OP VICTORY! WAR RIG DESTROYED'
           : 'DEFEAT · WAR RIG ESCAPED';
+      } else if (state.config.mode === 'race') {
+        winnerHeading.textContent = winner ? `${winner.name} WINS!` : 'MATCH OVER';
       } else {
         winnerHeading.textContent = winner ? `${winner.name} WINS (${winner.score} PTS)` : 'MATCH OVER';
       }
@@ -1295,7 +1299,10 @@ function bootstrap(): void {
       } else if (ev.type === 'jump' && ev.actorId === net.playerId) {
         feel.addActionHeat(0.25);
       } else if (ev.type === 'announce' && ev.label) {
-        feel.pushAnnounce(ev.label, ev.label.includes('SUPERSONIC') ? '#00f5d4' : '#ffd60a');
+        feel.pushAnnounce(
+          ev.label,
+          ev.label.includes('BLUE SHELL') ? '#38bdf8' : ev.label.includes('SUPERSONIC') ? '#00f5d4' : '#ffd60a'
+        );
       }
 
       // Only play distant non-critical sounds lightly
@@ -1349,7 +1356,7 @@ function bootstrap(): void {
     const localCar = state.cars.find((c) => c.id === net.playerId);
     if (!localCar) return;
 
-    const sorted = [...state.cars].sort((a, b) => b.score - a.score || b.kills - a.kills);
+    const sorted = rankCars(state);
     const rank = sorted.findIndex((c) => c.id === localCar.id) + 1;
 
     const targetLaps = state.config.laps ?? DEFAULT_LAPS;

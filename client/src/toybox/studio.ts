@@ -42,6 +42,8 @@ export class ToyStudio {
   private readonly landscape = new Landscape();
   private readonly models = new Map<CarClassId, Group>();
   private readonly slots = new Map<string, number>();
+  private readonly atlas = document.createElement('canvas');
+  private readonly atlasCtx: CanvasRenderingContext2D;
   private lastView = '';
   private angle = 0;
   private yaw = 0;
@@ -50,6 +52,9 @@ export class ToyStudio {
   private lost = false;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
+    this.atlas.width = COLS * TILE;
+    this.atlas.height = ROWS * TILE;
+    this.atlasCtx = this.atlas.getContext('2d')!;
     this.gl = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' });
     // Reflect the same sky and mountains as the turnout in the paint and glass.
     new TextureLoader().load('./assets/rally/pass.webp', texture => {
@@ -83,6 +88,7 @@ export class ToyStudio {
     canvas.addEventListener('webglcontextrestored', () => {
       this.lost = false;
       this.lastView = '';
+      this.landscape.reset();
     });
     canvas.addEventListener('pointerdown', e => {
       this.dragging = true;
@@ -168,7 +174,12 @@ export class ToyStudio {
   private pickupStamp(color: string) {
     let stamp = this.pickups.get(color);
     if (!stamp) {
-      this.lastView = '';
+      const size = 192;
+      const resized = this.canvas.width < size || this.canvas.height < size;
+      if (resized) {
+        this.lastView = '';
+        this.gl.setSize(size, size, false);
+      }
       this.gl.shadowMap.enabled = false;
       this.floor.visible = this.cast.visible = false;
       const model = assemble(props.pickup());
@@ -178,21 +189,32 @@ export class ToyStudio {
       camera.position.set(0, 9.5, 5);
       camera.lookAt(0, 1.5, 0);
       stamp = document.createElement('canvas');
-      stamp.width = stamp.height = 192;
-      this.gl.setSize(stamp.width, stamp.height, false);
-      this.gl.render(this.stage, camera);
-      stamp.getContext('2d')!.drawImage(this.canvas, 0, 0);
-      this.pickups.set(color, stamp);
-      this.stage.remove(model);
-      for (const part of model.children) {
-        if (part instanceof Mesh) {
-          part.geometry.dispose();
-          part.material.dispose();
+      stamp.width = stamp.height = size;
+      const y = this.canvas.height - size;
+      this.gl.setViewport(0, y, size, size);
+      this.gl.setScissor(0, y, size, size);
+      this.gl.setScissorTest(true);
+      try {
+        this.gl.render(this.stage, camera);
+        stamp.getContext('2d')!.drawImage(this.canvas, 0, 0, size, size, 0, 0, size, size);
+      } finally {
+        this.gl.setScissorTest(false);
+        this.stage.remove(model);
+        for (const part of model.children) {
+          if (part instanceof Mesh) {
+            part.geometry.dispose();
+            part.material.dispose();
+          }
         }
+        this.cast.visible = true;
       }
-      this.cast.visible = true;
+      this.pickups.set(color, stamp);
     }
     return stamp;
+  }
+
+  warmPickup(color: string) {
+    if (!this.lost && !this.pickups.has(color)) this.pickupStamp(color);
   }
 
   drawPickup(ctx: CanvasRenderingContext2D, color: string) {
@@ -219,6 +241,7 @@ export class ToyStudio {
       this.floor.visible = false;
       this.lastView = 'race';
     }
+    this.gl.setScissorTest(false);
     this.gl.setViewport(0, 0, w, h);
     this.landscape.draw(this.gl, track, bounds, frame);
     ctx.drawImage(this.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
@@ -232,7 +255,7 @@ export class ToyStudio {
   prepareRace(cars: CarState[], isVisible: (car: CarState) => boolean) {
     this.slots.clear();
     if (this.lost) return;
-    if (this.lastView !== 'race') {
+    if (this.lastView !== 'race' || this.canvas.width < COLS * TILE || this.canvas.height < ROWS * TILE) {
       this.gl.setSize(COLS * TILE, ROWS * TILE, false);
       this.gl.shadowMap.enabled = false;
       this.floor.visible = false;
@@ -241,6 +264,7 @@ export class ToyStudio {
     this.cast.children.forEach(c => { c.visible = false; });
     // Keep each driver's slot through wrecks to avoid rebuilding the other five instances.
     for (const [slot, car] of cars.entries()) {
+      if (slot >= COLS * ROWS) break;
       const model = this.place(car.carClass, car.color, slot);
       if (!isVisible(car)) {
         model.visible = false;
@@ -272,12 +296,19 @@ export class ToyStudio {
         model.position.sub(new Vector3(0, 0.85, 0).applyQuaternion(model.quaternion));
       }
     }
+    if (this.slots.size === 0) return;
     const y = this.canvas.height - ROWS * TILE;
     this.gl.setViewport(0, y, COLS * TILE, ROWS * TILE);
     this.gl.setScissor(0, y, COLS * TILE, ROWS * TILE);
     this.gl.setScissorTest(true);
-    this.gl.render(this.stage, this.race);
-    this.gl.setScissorTest(false);
+    try {
+      this.gl.render(this.stage, this.race);
+      // Copy into an isolated 2D atlas so later landscape draws on the WebGL canvas cannot alias car tiles.
+      this.atlasCtx.clearRect(0, 0, this.atlas.width, this.atlas.height);
+      this.atlasCtx.drawImage(this.canvas, 0, 0, this.atlas.width, this.atlas.height, 0, 0, this.atlas.width, this.atlas.height);
+    } finally {
+      this.gl.setScissorTest(false);
+    }
   }
 
   drawCar(ctx: CanvasRenderingContext2D, car: CarState) {
@@ -286,7 +317,7 @@ export class ToyStudio {
     const size = SPAN * 11;
     ctx.save();
     ctx.rotate(-car.angle);
-    ctx.drawImage(this.canvas, slot % COLS * TILE, Math.floor(slot / COLS) * TILE, TILE, TILE,
+    ctx.drawImage(this.atlas, slot % COLS * TILE, Math.floor(slot / COLS) * TILE, TILE, TILE,
       -size / 2, -size / 2, size, size);
     ctx.restore();
     return true;

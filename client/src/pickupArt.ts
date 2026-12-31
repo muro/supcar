@@ -4,6 +4,7 @@ import type { ToyStudio } from './toybox/studio.js';
 // The enamel on each case matches its symbol on the dashboard.
 export const weaponIcons: Record<SpecialWeaponType, string> = {
   track_missile: 'M18 37L35 20Q42 14 50 14Q50 22 44 29L27 46L26 52L22 48L22 42L16 42L12 38ZM14 44L20 50L11 53Z',
+  blue_shell: 'M32 9L37 19L49 16L44 27L56 32L44 37L49 48L37 45L32 55L27 45L15 48L20 37L8 32L20 27L15 16L27 19ZM32 21a11 11 0 1 0 0 22a11 11 0 1 0 0 -22',
   mine: 'M14 32a18 18 0 1 0 36 0a18 18 0 1 0 -36 0 M20 32a12 12 0 1 1 24 0a12 12 0 1 1 -24 0 M26 32a6 6 0 1 0 12 0a6 6 0 1 0 -12 0',
   caltrops: 'M32 10L36 31L53 45L35 39L32 53L29 39L11 45L28 31Z',
   oil_slick: 'M32 11Q47 30 47 38a15 15 0 1 1 -30 0Q17 30 32 11',
@@ -18,10 +19,14 @@ const symbols: Record<PickupKind, string> = {
   nitro: 'M19 18L32 6L45 18V29L32 17L19 29ZM19 36L32 24L45 36V47L32 35L19 47ZM19 54L32 42L45 54V61L32 51L19 61Z',
 };
 const colors: Record<PickupKind, string> = {
-  track_missile: '#ff4830', mine: '#ff8c29', orbit_missiles: '#19d4df',
+  track_missile: '#ff4830', blue_shell: '#1d8cff', mine: '#ff8c29', orbit_missiles: '#19d4df',
   caltrops: '#b9d3e5', oil_slick: '#af64ea', ripsaw: '#ff405b',
   emp_pulse: '#2fafff', repair: '#26db88', nitro: '#ffca2c',
 };
+
+export function pickupColor(kind: PickupKind): string {
+  return colors[kind];
+}
 
 const icons = new Map<PickupKind, Path2D>();
 const pools = new Map<string, HTMLCanvasElement>();
