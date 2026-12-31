@@ -219,6 +219,31 @@ describe('SUPCAR client systems', () => {
     expect(unpacked.sdp).toContain('192.168.1.55 54321 typ host');
     expect(unpacked.sdp).toContain('phone-local.local 54322 typ host');
     expect(unpacked.sdp).toContain('a=setup:actpass');
+    expect(unpacked.endpoints).toEqual(['192.168.1.55:54321', 'phone-local.local:54322']);
+  });
+
+  it('orders host endpoints with IPv4 first, brackets IPv6, and skips loopback when LAN addresses exist', () => {
+    const sdp = [
+      'a=ice-ufrag:AbCd',
+      'a=ice-pwd:superSecretIcePassword1234',
+      'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+      'a=candidate:1 1 udp 100 127.0.0.1 5000 typ host',
+      'a=candidate:2 1 udp 100 phone.local 5001 typ host',
+      'a=candidate:3 1 udp 100 fe80::1 5002 typ host',
+      'a=candidate:4 1 udp 100 192.168.1.42 5003 typ host',
+    ].join('\r\n');
+    expect(unpackSdpSignal(packSdpSignal('offer', sdp, false, 'code')).endpoints).toEqual([
+      '192.168.1.42:5003',
+      '[fe80::1]:5002',
+      'phone.local:5001',
+    ]);
+    const loopbackOnly = [
+      'a=ice-ufrag:AbCd',
+      'a=ice-pwd:superSecretIcePassword1234',
+      'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+      'a=candidate:1 1 udp 100 127.0.0.1 5000 typ host',
+    ].join('\r\n');
+    expect(unpackSdpSignal(packSdpSignal('offer', loopbackOnly)).endpoints).toEqual(['127.0.0.1:5000']);
   });
 
   it('rejects malformed pairing fields before building the remote description', () => {

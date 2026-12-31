@@ -1,4 +1,4 @@
-import { iceConfig, type OnlineInvite } from './ice.js';
+import { iceConfig, selectedRemoteEndpoint, type OnlineInvite } from './ice.js';
 import { MAX_QR_BYTES } from './qr.js';
 import { INTERNET_PLAY } from '../../pairing/mode.js';
 import {
@@ -134,7 +134,36 @@ export function packSdpSignal(type: 'offer' | 'answer', sdp: string, online = fa
   return 'SC1.' + body;
 }
 
-export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string } {
+export function formatHostEndpoint(host: string, port: string | number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+}
+
+function orderDisplayEndpoints(raw: { host: string; port: string }[]): string[] {
+  const ipv4: string[] = [];
+  const ipv6: string[] = [];
+  const other: string[] = [];
+  const loopback: string[] = [];
+  const seen = new Set<string>();
+  for (const { host, port } of raw) {
+    const formatted = formatHostEndpoint(host, port);
+    if (seen.has(formatted)) continue;
+    seen.add(formatted);
+    const lower = host.toLowerCase();
+    if (lower === '::1' || lower.startsWith('127.')) {
+      loopback.push(formatted);
+    } else if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      ipv4.push(formatted);
+    } else if (host.includes(':')) {
+      ipv6.push(formatted);
+    } else {
+      other.push(formatted);
+    }
+  }
+  const preferred = [...ipv4, ...ipv6, ...other];
+  return preferred.length ? preferred : loopback;
+}
+
+export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: string; endpoints: string[] } {
   const trimmed = code.trim();
   const online = trimmed.startsWith('SC2.');
   if (online && !INTERNET_PLAY) throw new Error('Connect to the same Wi-Fi and use a local invite.');
@@ -157,6 +186,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
 
   const fp = b64ToHexFingerprint(payload.f);
   const setup = payload.t === 'o' ? 'actpass' : payload.passive ? 'passive' : 'active';
+  const rawEndpoints: { host: string; port: string }[] = [];
   const candLines = payload.c.concat(payload.extra ?? []).map((entry, idx) => {
     if (typeof entry !== 'string') throw new Error('Invalid candidate.');
     const kind = online ? entry.split(' ', 1)[0] : 'host';
@@ -169,6 +199,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
     if (!online && !isLocalHost(host)) return '';
     const port = entry.slice(lastColon + 1);
     if (Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid Wi-Fi port.');
+    rawEndpoints.push({ host, port });
     const priority = kind === 'host' ? 2122260223 : kind === 'srflx' ? 1686052607 : 16777215;
     const related = kind === 'host' ? '' : ' raddr 0.0.0.0 rport 0';
     return `a=candidate:${idx + 1} 1 udp ${priority - idx} ${host} ${port} typ ${kind}${related}`;
@@ -198,6 +229,7 @@ export function unpackSdpSignal(code: string): { type: 'offer' | 'answer'; sdp: 
   return {
     type: payload.t === 'o' ? 'offer' : 'answer',
     sdp: lines.join('\r\n'),
+    endpoints: orderDisplayEndpoints(rawEndpoints),
   };
 }
 
@@ -459,6 +491,7 @@ export class PhoneGuestPeer {
   private onMessage: (msg: ServerMessage) => void;
   private onOpen: () => void;
   private onClose: (reason: PhoneFailure) => void;
+  private onHostAddress?: (address: string) => void;
 
   get connected(): boolean {
     return this.dc?.readyState === 'open';
@@ -468,16 +501,23 @@ export class PhoneGuestPeer {
     onMessage: (msg: ServerMessage) => void;
     onOpen: () => void;
     onClose: (reason: PhoneFailure) => void;
+    onHostAddress?: (address: string) => void;
   }) {
     this.onMessage = opts.onMessage;
     this.onOpen = opts.onOpen;
     this.onClose = opts.onClose;
+    this.onHostAddress = opts.onHostAddress;
   }
 
   private connect(online?: OnlineInvite) {
     this.close();
     const pc = this.pc = new RTCPeerConnection(iceConfig(online));
     let reachedHost = false;
+    const refreshRemoteEndpoint = () => {
+      void selectedRemoteEndpoint(pc).then((endpoint) => {
+        if (endpoint && this.pc === pc) this.onHostAddress?.(endpoint);
+      });
+    };
     const connectionLost = () => {
       if (this.pc !== pc) return;
       const transport = pc.sctp?.transport;
@@ -501,6 +541,7 @@ export class PhoneGuestPeer {
       const open = () => {
         if (this.pc !== pc || opened) return;
         opened = true;
+        refreshRemoteEndpoint();
         this.onOpen();
       };
       this.dc.addEventListener('open', open);
@@ -522,7 +563,12 @@ export class PhoneGuestPeer {
     });
 
     const checkConnection = () => {
-      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') reachedHost = true;
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        if (!reachedHost) {
+          reachedHost = true;
+          refreshRemoteEndpoint();
+        }
+      }
       // During the first online attempt the host can still offer a relay.
       if (this.pc !== pc || (online && !online.relay && !this.dc)) return;
       // A temporary disconnect can recover without restarting the join.
@@ -534,10 +580,11 @@ export class PhoneGuestPeer {
   }
 
   async acceptInviteAndCreateAnswer(inviteCode: string, online?: OnlineInvite, via: InviteTransport = 'qr'): Promise<string> {
-    const { type, sdp } = unpackSdpSignal(inviteCode);
+    const { type, sdp, endpoints } = unpackSdpSignal(inviteCode);
     if (type !== 'offer') {
       throw new Error('Expected a Host invite code.');
     }
+    this.onHostAddress?.(endpoints.length ? endpoints.join(', ') : 'no local address shared');
     const pc = this.connect(online);
     await pc.setRemoteDescription({ type: 'offer', sdp });
     await pc.setLocalDescription(await pc.createAnswer());

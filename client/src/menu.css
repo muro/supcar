@@ -415,7 +415,9 @@
 #phone-qr-image svg { border-radius: inherit }
 .phone-invite-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .phone-invite-actions .btn { flex: 1 1 auto; padding-inline: 7px; min-height: 36px; }
-#lan-dialog .url-code, #lobby-join-url, #lan-url-hint { overflow-wrap: anywhere; min-width: 0 }
+#lan-dialog .url-code, #lobby-join-url, #lan-url-hint, #room-mode-label { overflow-wrap: anywhere; min-width: 0 }
+#join-host-address, #p2p-host-address { flex: 0 0 auto; overflow-wrap: anywhere; min-width: 0 }
+#join-status, #p2p-status { overflow-wrap: anywhere }
 #lan-qr-box { inline-size: min(100%, 340px, 54vh); flex-shrink: 0 }
 #p2p-offer-qr, #p2p-answer-qr { inline-size: min(100%, 300px); margin-block: .75rem }
 #p2p-dialog .action-row, #p2p-dialog .scanner-wrap { margin-block-start: .65rem }

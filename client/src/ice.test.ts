@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { iceConfig, selectedRoute } from './ice.js';
+import { iceConfig, selectedRemoteEndpoint, selectedRoute } from './ice.js';
 import { packSdpSignal, unpackSdpSignal } from './p2p.js';
 
 vi.mock('../../pairing/mode.js', () => ({ INTERNET_PLAY: true }));
@@ -41,4 +41,17 @@ describe('online and offline ICE paths', () => {
       const pc = {getStats:async()=>stats} as unknown as RTCPeerConnection;
       expect(await selectedRoute(pc)).toBe(route);
     });
+
+  it('extracts the selected remote IP address and port from ICE stats', async () => {
+    const makePc = (remote: object) => ({
+      getStats: async () => new Map<string, object>([
+        ['t', { type: 'transport', selectedCandidatePairId: 'pair' }],
+        ['pair', { localCandidateId: 'self', remoteCandidateId: 'peer' }],
+        ['peer', remote],
+      ]),
+    }) as unknown as RTCPeerConnection;
+    expect(await selectedRemoteEndpoint(makePc({ address: '192.168.1.42', port: 54321 }))).toBe('192.168.1.42:54321');
+    expect(await selectedRemoteEndpoint(makePc({ ip: 'fe80::1', port: 6000 }))).toBe('[fe80::1]:6000');
+    expect(await selectedRemoteEndpoint(makePc({ address: '192.168.1.42' }))).toBeNull();
+  });
 });

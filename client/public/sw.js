@@ -1,4 +1,4 @@
-const CACHE_NAME = 'supcar-v23';
+const CACHE_NAME = 'supcar-v24';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

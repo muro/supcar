@@ -41,6 +41,7 @@ export interface NetworkCallbacks {
   onPeerCountChange: (count: number) => void;
   onJoiningChange?: (count: number) => void;
   onPairingStatus: (message: string, alert?: string) => void;
+  onHostAddress?: (address: string) => void;
   onPhoneCode: (code: string | null, problem?: string) => void;
 }
 
@@ -308,6 +309,10 @@ export class NetworkClient {
       onOpen: () => {
         this.callbacks.onPairingStatus('Connected to the host. Waiting for the player list…');
         guest.send({ type: 'join_room', code: 'WIFI', name, color, carClass, cosmetics, steeringChannel: options.steeringChannel });
+      },
+      onHostAddress: (address) => {
+        if (this.phoneGuest !== guest) return;
+        this.callbacks.onHostAddress?.(address);
       },
       onClose: reason => {
         if (this.phoneGuest !== guest) return;

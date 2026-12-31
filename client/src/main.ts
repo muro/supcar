@@ -153,6 +153,7 @@ function bootstrap(): void {
   const joinError = byId('join-error');
   byId('btn-join-lobby').addEventListener('click', () => {
     showError('');
+    setHostAddress('');
     externalLobby.hidden = true;
     joinDialog.showModal();
     if (net.serverAvailable) {
@@ -199,7 +200,9 @@ function bootstrap(): void {
     });
   }
   const joinStatus = byId('join-status');
+  const joinHostAddress = byId<HTMLElement>('join-host-address');
   const joinButton = byId<HTMLButtonElement>('btn-join-code');
+  let hostAddress = '';
   let phoneCode: string | null = '';
   let phoneCodeProblem: string | undefined;
 
@@ -296,6 +299,7 @@ function bootstrap(): void {
   const p2pOfferQr = byId<HTMLElement>('p2p-offer-qr');
   const p2pGuestStep2 = byId<HTMLElement>('p2p-guest-step2');
   const p2pAnswerQr = byId<HTMLElement>('p2p-answer-qr');
+  const p2pHostAddress = byId<HTMLElement>('p2p-host-address');
   const p2pStatus = byId<HTMLElement>('p2p-status');
   const hostScannerWrap = byId<HTMLElement>('host-scanner-wrap');
   const hostScanVideo = byId<HTMLVideoElement>('host-scan-video');
@@ -744,6 +748,7 @@ function bootstrap(): void {
         byId('phone-alert').hidden = !alert;
       }
     },
+    onHostAddress: (address) => setHostAddress(address),
     onPhoneCode: (code, problem) => {
       phoneCode = code;
       phoneCodeProblem = problem;
@@ -860,6 +865,29 @@ function bootstrap(): void {
     void refreshPhoneLobbies(true);
   });
 
+  function lanHostAddress(): string {
+    const raw = lanInfo?.primaryUrl || location.href;
+    try {
+      const url = new URL(raw);
+      const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+      return `${url.hostname}:${port}`;
+    } catch {
+      return location.host;
+    }
+  }
+
+  function setHostAddress(address: string) {
+    hostAddress = address;
+    const text = address ? `Host: ${address}` : '';
+    joinHostAddress.textContent = text;
+    joinHostAddress.hidden = !text || !joinDialog.open;
+    p2pHostAddress.textContent = text;
+    p2pHostAddress.hidden = !text || !p2pDialog.open;
+    if (net.mode === 'phone_guest' && net.latestState?.phase === 'lobby') {
+      roomModeLabel.textContent = address ? `Connected to ${address}` : 'Connected to host';
+    }
+  }
+
   function setJoining(busy: boolean) {
     if (!busy) {
       clearTimeout(lanTimeout);
@@ -932,10 +960,12 @@ function bootstrap(): void {
   }
   joinDialog.addEventListener('close', () => {
     stopPhoneLobbyPolling();
+    joinHostAddress.hidden = true;
     cancelPendingGuest();
   });
   p2pDialog.addEventListener('close', () => {
     net.cancelOfflineInvite();
+    p2pHostAddress.hidden = true;
     // An online scan hands the connection over to the code dialog.
     if (!joinDialog.open || !joinButton.disabled) cancelPendingGuest();
   });
@@ -943,6 +973,7 @@ function bootstrap(): void {
   function joinLan(code: string) {
     clearTimeout(lanTimeout);
     pendingLan = null;
+    setHostAddress(lanHostAddress());
     net.send({
       type: 'join_room', code, name: getDriverName(), color: selectedColor,
       carClass: selectedClass, cosmetics: garage.equipped,
@@ -972,6 +1003,7 @@ function bootstrap(): void {
       externalLobby.textContent = 'Open lobby on ' + externalLobby.host;
       externalLobby.hidden = false;
     } else if (invite.kind === 'phone') {
+      setHostAddress('');
       setJoining(true);
       net.joinPhoneCode(invite.code, getDriverName(), selectedColor, selectedClass, garage.equipped);
     } else if (net.serverAvailable) {
@@ -980,6 +1012,7 @@ function bootstrap(): void {
       showError('For a four-character code, open the local Wi-Fi host’s link. Phone codes have six characters.');
     } else {
       // The first LAN connection may still be opening when a camera opens the link.
+      setHostAddress(lanHostAddress());
       setJoining(true);
       joinStatus.textContent = 'Connecting to the Wi-Fi lobby…';
       pendingLan = invite.code;
@@ -1033,14 +1066,7 @@ function bootstrap(): void {
       btn.addEventListener('click', () => {
         sound.unlock();
         if (net.serverAvailable) {
-          net.send({
-            type: 'join_room',
-            code: r.code,
-            name: getDriverName(),
-            color: selectedColor,
-            carClass: selectedClass,
-            cosmetics: garage.equipped,
-          });
+          joinLan(r.code);
         } else {
           joinByInvite(r.code);
         }
@@ -1096,8 +1122,8 @@ function bootstrap(): void {
         net.mode === 'phone_host'
           ? 'Phone lobby · Host'
           : net.mode === 'phone_guest'
-            ? 'Connected to host'
-            : 'LOCAL WI-FI RACE LOBBY';
+            ? (hostAddress ? `Connected to ${hostAddress}` : 'Connected to host')
+            : `LOCAL WI-FI · ${lanHostAddress()}`;
       phoneInvite.hidden = net.mode !== 'phone_host';
       if (phoneInvite.hidden) byId('phone-details').hidden = byId('phone-alert').hidden = true;
       if (net.mode === 'phone_host') showPhoneCode();
@@ -1647,6 +1673,7 @@ function bootstrap(): void {
 
   const leaveToMenu = () => {
     if (pauseDialog.open) pauseDialog.close();
+    setHostAddress('');
     net.leaveSession();
     syncScreens(null);
   };
@@ -1769,6 +1796,7 @@ function bootstrap(): void {
     p2pHostFlow.hidden = false;
     p2pGuestFlow.hidden = true;
     currentOfferCode = '';
+    setHostAddress('');
     p2pStatus.textContent = 'Preparing QR…';
     p2pOfferQr.innerHTML = '';
     btnScanAnswer.hidden = !isCameraQrScanSupported();
@@ -1791,6 +1819,7 @@ function bootstrap(): void {
     p2pHostFlow.hidden = true;
     p2pGuestFlow.hidden = false;
     p2pGuestStep2.hidden = true;
+    setHostAddress('');
     p2pStatus.textContent = '';
     btnScanOffer.hidden = !isCameraQrScanSupported();
     p2pDialog.showModal();
@@ -1878,6 +1907,7 @@ function bootstrap(): void {
     scanner.stop();
     guestScannerWrap.hidden = true;
     p2pGuestStep2.hidden = true;
+    setHostAddress('');
     p2pStatus.textContent = 'Preparing local Wi-Fi reply...';
     try {
       currentAnswerCode = await net.joinPhoneHost(

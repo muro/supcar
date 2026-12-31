@@ -37,7 +37,7 @@ function client() {
   vi.stubGlobal('window', { location: new URL('http://localhost/') });
   const cb = {
     onRoomList: vi.fn(), onRoomJoined: vi.fn(), onServerStatus: vi.fn(), onPeerCountChange: vi.fn(),
-    onPhoneCode: vi.fn(), onPairingStatus: vi.fn(), onError: vi.fn(), onState: vi.fn(), onReconnecting: vi.fn(),
+    onPhoneCode: vi.fn(), onPairingStatus: vi.fn(), onHostAddress: vi.fn(), onError: vi.fn(), onState: vi.fn(), onReconnecting: vi.fn(),
   };
   const net = new NetworkClient(cb);
   net.connect();
@@ -89,13 +89,38 @@ describe('Guest driving and room recovery', () => {
     }
     vi.stubGlobal('RTCPeerConnection', Peer);
     net.joinPhoneCode('ABCDEF', 'Sky', '#ffffff', 'heavy', {});
-    const offer = async () => {
-      const data = JSON.stringify({ type: 'offer', signal: packSdpSignal('offer', sdp) });
+    const offer = async (candidate = 'phone.local 3333') => {
+      const offerSdp = [
+        'a=ice-ufrag:AbCd', 'a=ice-pwd:testPassword',
+        'a=fingerprint:sha-256 ' + Array(32).fill('01').join(':'),
+        ...(candidate ? [`a=candidate:1 1 udp 100 ${candidate} typ host`] : []),
+      ].join('\r\n');
+      const data = JSON.stringify({ type: 'offer', signal: packSdpSignal('offer', offerSdp) });
       await sockets.at(-1)!.onmessage!(new MessageEvent('message', { data }));
       return peers.at(-1)!;
     };
     return { net, cb, sockets, offer, joined };
   }
+
+  it('reports the host IP address and port from the offer and updates on retry', async () => {
+    const { cb, offer } = joiningByCode();
+    const first = await offer('192.168.1.42 51234');
+    expect(cb.onHostAddress).toHaveBeenLastCalledWith('192.168.1.42:51234');
+    first.fail();
+    vi.advanceTimersByTime(1000);
+    const second = await offer('192.168.1.42 59876');
+    expect(cb.onHostAddress).toHaveBeenLastCalledWith('192.168.1.42:59876');
+    Object.assign(second, {
+      getStats: async () => new Map<string, object>([
+        ['t', { type: 'transport', selectedCandidatePairId: 'pair' }],
+        ['pair', { localCandidateId: 'self', remoteCandidateId: 'peer' }],
+        ['peer', { address: '192.168.1.42', port: 59876 }],
+      ]),
+    });
+    second.open();
+    await Promise.resolve();
+    expect(cb.onHostAddress).toHaveBeenLastCalledWith('192.168.1.42:59876');
+  });
 
   it('retries a failed phone join once and sends just one join on an already-open channel', async () => {
     const { net, cb, sockets, offer, joined } = joiningByCode();
